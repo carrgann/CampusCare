@@ -10,7 +10,7 @@ Run this script once (or whenever your source documents change):
 Supported source formats: .txt, .pdf, .md
 
 Dependencies:
-    pip install chromadb sentence-transformers pypdf langchain langchain-community
+    pip install chromadb sentence-transformers pypdf langchain-community langchain-text-splitters
 """
 
 import os
@@ -21,8 +21,8 @@ from chromadb.config import Settings
 from pathlib import Path
 
 # LangChain document loaders and splitter
-from langchain_community.document_loaders import TextLoader, PyPDFLoader, UnstructuredMarkdownLoader
-from langchain.text_splitter import RecursiveCharacterTextSplitter
+from langchain_community.document_loaders import TextLoader, PyPDFLoader
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 # Local embedding model — runs entirely offline, no API key needed
 # all-MiniLM-L6-v2 is fast, small, and accurate enough for medical text retrieval
@@ -67,6 +67,15 @@ class LocalEmbeddingFunction:
         embeddings = self.model.encode(input, show_progress_bar=False)
         return embeddings.tolist()
 
+    def embed_query(self, input: list[str]) -> list[list[float]]:
+        return self.__call__(input)
+
+    def embed_documents(self, input: list[str]) -> list[list[float]]:
+        return self.__call__(input)
+
+    def name(self) -> str:
+        return "local_sentence_transformer"
+
 
 # ─────────────────────────────────────────────
 # DOCUMENT LOADING
@@ -100,7 +109,7 @@ def load_documents(docs_dir: Path) -> list:
             if file_path.suffix == ".pdf":
                 loader = PyPDFLoader(str(file_path))
             elif file_path.suffix == ".md":
-                loader = UnstructuredMarkdownLoader(str(file_path))
+                loader = TextLoader(str(file_path), encoding="utf-8")
             else:
                 loader = TextLoader(str(file_path), encoding="utf-8")
 

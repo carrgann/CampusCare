@@ -71,7 +71,7 @@ except Exception as e:
     retrieve = lambda q: []
     logger.warning(f"ChromaDB not ready (run ingest.py first): {e}")
 
-TEXT_MODEL = "llama3.2"
+TEXT_MODEL = "gemma4:e2b"
 VISION_MODEL = "llava"
 
 # ─────────────────────────────────────────────

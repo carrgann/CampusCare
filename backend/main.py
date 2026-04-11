@@ -5,7 +5,7 @@ CampusCare FastAPI backend — fully wired pipeline:
   1. De-identification (PHI scrubbing)
   2. LLM-based emergency triage check
   3. RAG retrieval from ChromaDB
-  4. Ollama (llama3.2) text response generation
+  4. Ollama (gemma4:e2b) text response generation
   5. LLaVA image triage (when image is uploaded)
   6. Doctor visit question scripting
 
@@ -15,7 +15,7 @@ Run:
 Requirements:
     pip install fastapi uvicorn python-multipart ollama chromadb sentence-transformers pypdf langchain langchain-community pillow spacy
     python -m spacy download en_core_web_sm
-    ollama pull llama3.2
+    ollama pull gemma4:e2b
     ollama pull llava
 """
 
@@ -27,14 +27,16 @@ from io import BytesIO
 
 import ollama
 import spacy
+import asyncio
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from PIL import Image
 from pydantic import BaseModel
 
+
 from prompt import (
     SYSTEM_PROMPT,
-    EMERGENCY_TRIAGE_PROMPT,
     QUESTION_SCRIPTING_PROMPT,
     build_llava_prompt,
     build_rag_prompt,
@@ -124,55 +126,7 @@ def scrub_phi(text: str) -> str:
     return ner_scrubber(rule_based_scrubber(text))
 
 
-# ─────────────────────────────────────────────
-# EMERGENCY DETECTION
-# NOTE: This is a regular def (sync), NOT async.
-# Calling it with await was causing the 500 errors.
-# ─────────────────────────────────────────────
 
-def is_emergency(user_input: str) -> tuple[bool, str]:
-    """
-    Asks the LLM to classify whether the input describes an emergency.
-    Returns (is_emergency: bool, reasoning: str).
-
-    FIX: Defaults to FALSE on parse failure — the original defaulting to True
-    was causing every message to be flagged as emergency when the LLM returned
-    any non-JSON text. Mild symptoms now correctly fall through to triage.
-    """
-    try:
-        response = ollama.chat(
-            model=TEXT_MODEL,
-            messages=[
-                {"role": "system", "content": EMERGENCY_TRIAGE_PROMPT},
-                {"role": "user", "content": user_input},
-            ],
-            options={"temperature": 0.0},
-        )
-        raw = response["message"]["content"].strip()
-
-        # Strip markdown code fences — llama3.2 sometimes wraps JSON in ```
-        raw = re.sub(r"```(?:json)?", "", raw).strip().rstrip("`").strip()
-
-        # Sometimes the model adds a sentence before the JSON — find the JSON object
-        json_match = re.search(r'\{.*\}', raw, re.DOTALL)
-        if json_match:
-            raw = json_match.group(0)
-
-        result = json.loads(raw)
-        return bool(result.get("is_emergency", False)), result.get("reasoning", "")
-
-    except json.JSONDecodeError as e:
-        # FIX: Log the raw output so you can see what the model actually returned
-        logger.warning(f"Emergency check JSON parse failed: {e} | Raw output: {raw!r}")
-        # FIX: Default to FALSE, not True — ambiguous responses are NOT emergencies.
-        # The triage prompt will still handle escalation for genuine edge cases.
-        return False, "Could not parse emergency check — passing to triage."
-
-    except Exception as e:
-        logger.error(f"Emergency check failed entirely: {e}")
-        # Only hard-fail (return True) if Ollama itself is unreachable,
-        # because that means the whole system is down.
-        return True, "System error — defaulting to safe escalation."
 
 
 # ─────────────────────────────────────────────
@@ -254,101 +208,124 @@ def generate_question_script(conversation_history: list[dict]) -> list[str]:
 
 
 # ─────────────────────────────────────────────
-# MAIN CHAT ENDPOINT
+# MAIN CHAT ENDPOINT (STREAMING)
 # ─────────────────────────────────────────────
 
-@app.post("/api/chat", response_model=TriageResponse)
-async def chat(request: ChatRequest):
-    # 1. PHI scrubbing
-    safe_input = scrub_phi(request.user_input)
-    logger.info(f"Input after scrubbing: {safe_input[:100]}...")
-
-    # 2. Emergency check — sync call (no await)
-    emergency, reason = is_emergency(safe_input)
-    if emergency:
-        logger.warning(f"Emergency detected: {reason}")
-        return TriageResponse(
-            status="EMERGENCY",
-            triage_level=4,
-            show_emergency_modal=True,
-            message=(
-                "Based on what you have described, this may need immediate attention. "
-                "Please use the Emergency button above to contact 911, Campus Police, "
-                "or a crisis line right now. Do not wait."
-            ),
-        )
-
-    # 3. RAG retrieval
-    retrieved_chunks = retrieve(safe_input)
-    if not retrieved_chunks:
-        logger.warning("No RAG chunks retrieved — responding without grounding.")
-
-    # 4. Build augmented prompt
-    augmented_prompt = build_rag_prompt(
-        user_query=safe_input,
-        retrieved_chunks=retrieved_chunks,
-        session_context=request.session_context,
-    )
-
-    # 5. Build message list — system prompt + history + augmented user message
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-    messages.extend(request.conversation_history)
-    messages.append({"role": "user", "content": augmented_prompt})
-
-    # 6. Ollama generation
+async def chat_stream_generator(request: ChatRequest):
+    """Generator that yields streaming chat response as newline-delimited JSON."""
     try:
-        response = ollama.chat(
-            model=TEXT_MODEL,
-            messages=messages,
-            options={"temperature": 0.3},
+        # 1. PHI scrubbing
+        safe_input = scrub_phi(request.user_input)
+        logger.info(f"Input after scrubbing: {safe_input[:100]}...")
+
+        # 2. Run RAG retrieval in background thread immediately
+        loop = asyncio.get_event_loop()
+        rag_future = loop.run_in_executor(None, retrieve, safe_input)
+
+        # 3. Wait for RAG (runs concurrently with any other setup)
+        retrieved_chunks = await rag_future
+        if not retrieved_chunks:
+            logger.warning("No RAG chunks retrieved — responding without grounding.")
+
+        # 4. Build augmented prompt with RAG results
+        augmented_prompt = build_rag_prompt(
+            user_query=safe_input,
+            retrieved_chunks=retrieved_chunks,
+            session_context=request.session_context,
         )
-        bot_reply = response["message"]["content"].strip()
+
+        # 5. Build full message list
+        messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+        messages.extend(request.conversation_history)
+        messages.append({"role": "user", "content": augmented_prompt})
+
+        # 6. Stream Ollama generation
+        bot_reply = ""
+        try:
+            response = ollama.chat(
+                model=TEXT_MODEL,
+                messages=messages,
+                options={"temperature": 0.3},
+                stream=True,
+            )
+            for chunk in response:
+                token = chunk.get("message", {}).get("content", "")
+                if token:
+                    bot_reply += token
+                    yield (json.dumps({"type": "chunk", "content": token}) + "\n").encode("utf-8")
+        except Exception as e:
+            logger.error(f"Ollama generation failed: {e}")
+            yield (json.dumps({"type": "error", "message": "AI model unavailable. Please try again."}) + "\n").encode("utf-8")
+            return
+
         logger.info(f"Bot reply preview: {bot_reply[:150]}")
+
+        # 7. Parse triage level
+        triage_level, status = parse_triage_level(bot_reply)
+
+        # 8. Strip prefix for display
+        display_message = re.sub(
+            r'^(TRIAGE:\s*Level\s*[1-4]|GATHERING:)\s*\n?',
+            '',
+            bot_reply,
+            flags=re.IGNORECASE
+        ).strip()
+
+        # 9. Handle emergency escalation
+        if triage_level == 4:
+            yield (json.dumps({
+                "type": "complete",
+                "data": {
+                    "status": "EMERGENCY",
+                    "triage_level": 4,
+                    "show_emergency_modal": True,
+                    "message": display_message,
+                    "question_script": None,
+                }
+            }) + "\n").encode("utf-8")
+            return
+
+        # 10. Handle gathering state
+        if status == "GATHERING":
+            yield (json.dumps({
+                "type": "complete",
+                "data": {
+                    "status": "GATHERING",
+                    "triage_level": 0,
+                    "show_emergency_modal": False,
+                    "message": display_message,
+                    "question_script": None,
+                }
+            }) + "\n").encode("utf-8")
+            return
+
+        # 11. Generate question script if needed
+        question_script = None
+        if triage_level in (2, 3) and len(request.conversation_history) >= 4:
+            question_script = generate_question_script(request.conversation_history)
+
+        # 12. Return final response
+        yield (json.dumps({
+            "type": "complete",
+            "data": {
+                "status": status,
+                "triage_level": triage_level,
+                "show_emergency_modal": False,
+                "message": display_message,
+                "question_script": question_script,
+            }
+        }) + "\n").encode("utf-8")
+
     except Exception as e:
-        logger.error(f"Ollama generation failed: {e}")
-        raise HTTPException(status_code=503, detail="AI model unavailable. Please try again.")
+        logger.error(f"Stream error: {e}")
+        yield (json.dumps({"type": "error", "message": f"Unexpected error: {str(e)}"}) + "\n").encode("utf-8")
 
-    # 7. Parse triage level from structured prefix
-    triage_level, status = parse_triage_level(bot_reply)
-
-    # Strip the "TRIAGE: Level X" prefix line from the message shown to the user
-    # so the UI shows clean text (the badge already shows the level)
-    display_message = re.sub(
-        r'^(TRIAGE:\s*Level\s*[1-4]|GATHERING:)\s*\n?', 
-        '', 
-        bot_reply, 
-        flags=re.IGNORECASE
-    ).strip()
-    # 8. Safety net — if triage level came back as 4 from the response text,
-    # show the emergency modal even though the pre-check didn't catch it
-    if triage_level == 4:
-        return TriageResponse(
-            status="EMERGENCY",
-            triage_level=4,
-            show_emergency_modal=True,
-            message=display_message,
-        )
-
-    # 9. Question scripting for clinic-bound cases (after 2+ exchanges)
-    question_script = None
-    if triage_level in (2, 3) and len(request.conversation_history) >= 4:
-        question_script = generate_question_script(request.conversation_history)
-
-    # In the chat endpoint, change the triage_level return for GATHERING
-    if status == "GATHERING":
-        return TriageResponse(
-            status="GATHERING",
-            triage_level=0,
-            show_emergency_modal=False,
-            message=display_message,
-        )
-
-    return TriageResponse(
-        status=status,
-        triage_level=triage_level,
-        show_emergency_modal=False,
-        message=display_message,
-        question_script=question_script,
+@app.post("/api/chat")
+async def chat(request: ChatRequest):
+    """Stream the chat response as newline-delimited JSON."""
+    return StreamingResponse(
+        chat_stream_generator(request),
+        media_type="application/x-ndjson",
     )
 
 
@@ -376,16 +353,6 @@ async def triage_image(
         raise HTTPException(status_code=400, detail=f"Could not process image: {e}")
 
     safe_description = scrub_phi(symptom_description) if symptom_description else ""
-
-    if safe_description:
-        emergency, reason = is_emergency(safe_description)
-        if emergency:
-            return TriageResponse(
-                status="EMERGENCY",
-                triage_level=4,
-                show_emergency_modal=True,
-                message="Based on your description, this may be an emergency. Please use the Emergency button above.",
-            )
 
     vision_prompt = build_llava_prompt(safe_description, session_context)
 

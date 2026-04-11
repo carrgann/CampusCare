@@ -16,7 +16,7 @@ A comprehensive health resource chatbot for university campuses, featuring Retri
 - **Frontend**: Next.js 15 with TypeScript, Tailwind CSS
 - **Backend**: FastAPI with Python 3.11+
 - **Vector Store**: ChromaDB with local embeddings (all-MiniLM-L6-v2)
-- **LLM**: Ollama with llama3.2 for text, LLaVA for images
+- **LLM**: Ollama with gemma4:e2b for text, LLaVA for images
 - **Document Processing**: LangChain for loading and chunking PDFs, text, and markdown
 
 ## Prerequisites
@@ -56,7 +56,7 @@ python -m spacy download en_core_web_sm
 
 # Install and setup Ollama models
 # Download from https://ollama.ai/download
-ollama pull llama3.2
+ollama pull gemma4:e2b
 ollama pull llava
 
 # Ingest health documents into vector database
@@ -107,7 +107,7 @@ pip install ollama pillow spacy
 python -m spacy download en_core_web_sm
 
 # Ollama models (requires Ollama installed)
-ollama pull llama3.2  # For text generation and triage
+ollama pull gemma4:e2b  # For text generation and triage
 ollama pull llava     # For image analysis
 ```
 
@@ -184,7 +184,7 @@ HEALTH_DOCS_PATH=./health_resources
 
 **Ollama connection issues:**
 - Verify Ollama is running: `ollama list`
-- Check models are downloaded: `ollama pull llama3.2`
+- Check models are downloaded: `ollama pull gemma4:e2b`
 - Ensure Ollama is accessible at `http://localhost:11434`
 
 **Document ingestion fails:**

@@ -20,6 +20,13 @@ type SessionContext = {
   relevantHistory: string;
 };
 
+type ChatResponse = {
+  message: string;
+  triage_level: TriageLevel;
+  question_script: string[];
+  show_emergency_modal: boolean;
+};
+
 const TRIAGE_COLORS: Record<TriageLevel, string> = {
   0: '', // For "gathering" state, no badge
   1: 'bg-green-100 border-green-400 text-green-900',
@@ -103,28 +110,153 @@ export default function Home() {
       });
 
       if (!res.ok) throw new Error(`Server error: ${res.status}`);
-      const data = await res.json();
 
-      if (data.show_emergency_modal) setIsEmergencyModalOpen(true);
+      const assistantMsgId = (Date.now() + 1).toString();
+      let accumulatedMessage = '';
+      let responseData: ChatResponse | null = null;
 
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: (Date.now() + 1).toString(),
-          role: 'assistant',
-          content: data.message,
-          triageLevel: data.triage_level,
-          questionScript: data.question_script,
-        },
-      ]);
+      // Read stream line by line
+      const reader = res.body?.getReader();
+      const decoder = new TextDecoder();
+      if (!reader) throw new Error('No response body');
+
+      let buffer = '';
+      let updateTimer: NodeJS.Timeout | null = null;
+      const BATCH_UPDATE_INTERVAL = 100; // ms - batch updates to reduce re-renders
+
+      const flushUpdate = () => {
+        if (updateTimer) clearTimeout(updateTimer);
+        if (!accumulatedMessage) return; // don't render empty bubble
+        setMessages((prev) => {
+          const exists = prev.find((msg) => msg.id === assistantMsgId);
+          if (exists) {
+            return prev.map((msg) =>
+              msg.id === assistantMsgId
+                ? { ...msg, content: accumulatedMessage }
+                : msg
+            );
+          } else {
+            // First chunk — create the message now
+            return [
+              ...prev,
+              {
+                id: assistantMsgId,
+                role: 'assistant' as MessageRole,
+                content: accumulatedMessage,
+                triageLevel: 0 as TriageLevel,
+              },
+            ];
+          }
+        });
+      };
+
+      const scheduleUpdate = () => {
+        if (updateTimer) clearTimeout(updateTimer);
+        updateTimer = setTimeout(flushUpdate, BATCH_UPDATE_INTERVAL);
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+
+        // Process all complete lines
+        for (let i = 0; i < lines.length - 1; i++) {
+          const line = lines[i].trim();
+          if (!line) continue;
+
+          try {
+            const event = JSON.parse(line);
+
+            if (event.type === 'chunk') {
+              // Accumulate message chunks
+              accumulatedMessage += event.content;
+              // Batch updates instead of updating on every chunk
+              scheduleUpdate();
+            } else if (event.type === 'complete') {
+              // Store final response data
+              responseData = event.data;
+            } else if (event.type === 'error') {
+              throw new Error(event.message);
+            }
+          } catch (e) {
+            // Skip lines that aren't valid JSON
+            console.warn('Failed to parse stream line:', line, e);
+          }
+        }
+
+        // Keep incomplete line in buffer
+        buffer = lines[lines.length - 1];
+      }
+
+      // After the while loop, strip prefix from accumulated message
+      accumulatedMessage = accumulatedMessage
+        .replace(/^(TRIAGE:\s*Level\s*[1-4]|GATHERING:)\s*\n?/i, '')
+        .trim();
+      flushUpdate();
+
+      // Flush any pending updates
+      if (updateTimer) clearTimeout(updateTimer);
+      flushUpdate();
+
+      // Process any remaining buffer
+      if (buffer.trim()) {
+        try {
+          const event = JSON.parse(buffer);
+          if (event.type === 'complete') {
+            responseData = event.data;
+          }
+        } catch (e) {
+          console.warn('Failed to parse final buffer:', buffer, e);
+        }
+      }
+
+      // Update message with final data
+      if (responseData) {
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === assistantMsgId
+              ? {
+                  ...msg,
+                  content: responseData!.message || accumulatedMessage,
+                  triageLevel: responseData!.triage_level ?? 0,
+                  questionScript: responseData!.question_script,
+                }
+              : msg
+          )
+        );
+        if (responseData.show_emergency_modal) {
+          setIsEmergencyModalOpen(true);
+        }
+      } else {
+        // complete event never arrived — show whatever we accumulated
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === assistantMsgId
+              ? {
+                  ...msg,
+                  // Strip the TRIAGE:/GATHERING: prefix if it leaked into the stream
+                  content: accumulatedMessage
+                    .replace(/^(TRIAGE:\s*Level\s*[1-4]|GATHERING:)\s*\n?/i, '')
+                    .trim(),
+                  triageLevel: 0,
+                }
+              : msg
+          )
+        );
+      }
     } catch (err) {
       console.error('Chat error:', err);
+      const errorMessage = err instanceof Error ? err.message : 'Unknown error';
+      console.error('Error details:', errorMessage);
       setMessages((prev) => [
         ...prev,
         {
           id: (Date.now() + 1).toString(),
           role: 'assistant',
-          content: "I'm having trouble connecting right now. If this is an emergency, please use the Emergency button above.",
+          content: `Connection error: ${errorMessage}. Check browser console for details.`,
         },
       ]);
     } finally {
@@ -245,17 +377,18 @@ export default function Home() {
 
         {messages.map((m) => (
           <div key={m.id} className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
-            <div
-              className={`p-3 rounded-2xl max-w-[85%] shadow-sm text-sm ${
-                m.role === 'user'
-                  ? 'bg-[#E0E0E0] text-[#333333] rounded-br-sm'
-                  : 'bg-[#5D8AA8] text-white rounded-tl-sm'
-              }`}
-            >
-              {m.content}
-            </div>
-
-            {m.triageLevel && m.triageLevel > 0 && m.role === 'assistant' && (
+            {m.content && (
+              <div
+                className={`p-3 rounded-2xl max-w-[85%] shadow-sm text-sm ${
+                  m.role === 'user'
+                    ? 'bg-[#E0E0E0] text-[#333333] rounded-br-sm'
+                    : 'bg-[#5D8AA8] text-white rounded-tl-sm'
+                }`}
+              >
+                {m.content}
+              </div>
+            )}
+            {m.triageLevel !== undefined && m.triageLevel > 0 && m.role === 'assistant' && (
               <div className={`mt-1 px-2 py-0.5 rounded-full text-xs font-semibold border ${TRIAGE_COLORS[m.triageLevel]}`}>
                 {TRIAGE_LABELS[m.triageLevel]}
               </div>

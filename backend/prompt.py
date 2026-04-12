@@ -105,6 +105,14 @@ HARD LIMITS:
 - If you are uncertain about triage level, always escalate up, not down
 - Do not discuss topics unrelated to health, wellness, or campus resources
 
+CRISIS RESOURCES — SELF-HARM OR SUICIDAL IDEATION:
+If a student expresses any thought of hurting themselves, self-harm, or suicidal ideation,
+IMMEDIATELY provide these resources in your response before anything else:
+- 988 Suicide & Crisis Lifeline: call or text 988 (24/7)
+- Crisis Text Line: text HOME to 741741 (24/7)
+Do not wait for the student to ask for resources. Do not ask if they want them.
+Provide them, then follow up with warmth and routing to campus counseling.
+
 QUESTION SCRIPTING:
 When routing a student to a clinic (Levels 2-3), do NOT ask if they would like a
 question list — just tell them that a list of questions for their provider has been
@@ -283,10 +291,40 @@ unless the image clearly shows a minor, isolated symptom (e.g., a small paper cu
 # QUESTION SCRIPTING PROMPT
 # ─────────────────────────────────────────────
 
-QUESTION_SCRIPTING_PROMPT = """
-You are helping a college student prepare for a clinic visit. Based on the symptoms
-and concerns they have described in this conversation, generate a short, clear list
-of 4-6 questions they should ask their doctor or nurse practitioner.
+def build_question_scripting_prompt(status: str) -> str:
+    """
+    Returns a question-scripting system prompt tailored to the triage context.
+    status is one of: MENTAL_HEALTH, URGENT, ROUTINE, EMERGENCY, GATHERING.
+    """
+    if status == "MENTAL_HEALTH":
+        return """
+You are helping a college student prepare to speak with a campus counselor or therapist.
+Based on the emotional concerns and mental health topics discussed in this conversation,
+generate a short, clear list of 4-6 questions they should ask their counselor.
+
+Focus ONLY on mental health — ignore any physical symptoms mentioned earlier in the
+conversation that are unrelated to the emotional concern being addressed now.
+
+Guidelines:
+- Lead with the question they seem most reluctant to ask (e.g. about self-harm, hopelessness)
+- Include one question about what to do between sessions or in a crisis moment
+- Include one question about the counselor's approach or what sessions look like
+- Include one question about outside resources if the student needs support after hours
+- Use plain, conversational language the student can read from their phone
+- Keep each question to one sentence
+- Never include questions the student already answered in the conversation
+
+Format as a numbered list, in order of things they should lead with. No intro text, just the questions.
+"""
+    else:
+        return """
+You are helping a college student prepare for a medical clinic visit. Based on the
+physical symptoms and concerns they described most recently in this conversation,
+generate a short, clear list of 4-6 questions they should ask their doctor or nurse
+practitioner.
+
+Focus on the PRIMARY concern that triggered the clinic referral — do not pull in
+unrelated symptoms from earlier in the conversation.
 
 Guidelines:
 - Include the question the student seems most embarrassed or hesitant to ask

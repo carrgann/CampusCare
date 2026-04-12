@@ -40,7 +40,7 @@ load_dotenv()
 from prompt import (
     SYSTEM_PROMPT,
     FULL_SYSTEM_PROMPT,
-    QUESTION_SCRIPTING_PROMPT,
+    build_question_scripting_prompt,
     build_llava_prompt,
     build_rag_prompt,
 )
@@ -168,9 +168,9 @@ def parse_triage_level(bot_reply: str) -> tuple[int, str]:
 # QUESTION SCRIPTING
 # ─────────────────────────────────────────────
 
-def generate_question_script(conversation_history: list[dict]) -> list[str]:
+def generate_question_script(conversation_history: list[dict], status: str = "URGENT") -> list[str]:
     try:
-        messages = [{"role": "system", "content": QUESTION_SCRIPTING_PROMPT}]
+        messages = [{"role": "system", "content": build_question_scripting_prompt(status)}]
         messages.extend(conversation_history)
         messages.append({"role": "user", "content": "Please generate my question list now."})
 
@@ -330,7 +330,7 @@ async def chat_stream_generator(request: ChatRequest):
         # 11. Generate question script for all clinic-level triage
         question_script = None
         if triage_level in (2, 3):
-            question_script = generate_question_script(request.conversation_history)
+            question_script = generate_question_script(request.conversation_history, status)
 
         # 12. Return final response
         yield (json.dumps({

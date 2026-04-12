@@ -3,30 +3,22 @@ main.py
 -------
 CampusCare FastAPI backend — fully wired pipeline:
   1. De-identification (PHI scrubbing)
-  2. LLM-based emergency triage check
-  3. RAG retrieval from ChromaDB
-  4. Ollama (gemma4:e2b) text response generation
-  5. LLaVA image triage (when image is uploaded)
-  6. Doctor visit question scripting
-
-v2 changes:
-  - ChatRequest now accepts a structured HealthProfile instead of a flat
-    session_context string.
-  - serialize_profile_for_prompt() converts the profile vault data into a
-    lean, prompt-injectable string.
-  - FULL_SYSTEM_PROMPT (SYSTEM_PROMPT + CLINICAL_REASONING_ENGINE) is used
-    for all text turns so the LLM reasons from raw lifestyle data correctly.
+  2. RAG retrieval from ChromaDB
+  3. Groq API text response generation (llama-3.3-70b-versatile)
+  4. LLaVA image triage via Ollama (when image is uploaded)
+  5. Doctor visit question scripting
 
 Run:
     uvicorn main:app --reload
 
 Requirements:
-    pip install fastapi uvicorn python-multipart ollama chromadb sentence-transformers pypdf langchain langchain-community pillow spacy
+    pip install fastapi uvicorn python-multipart groq python-dotenv ollama chromadb sentence-transformers pypdf langchain langchain-community pillow spacy
     python -m spacy download en_core_web_sm
-    ollama pull gemma4:e2b
     ollama pull llava
+    Copy .env.example to .env and set GROQ_API_KEY
 """
 
+import os
 import re
 import json
 import base64
@@ -36,10 +28,14 @@ from io import BytesIO
 import ollama
 import spacy
 import asyncio
+from groq import Groq
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from PIL import Image
+
+load_dotenv()
 
 from prompt import (
     SYSTEM_PROMPT,
@@ -81,26 +77,10 @@ except Exception as e:
     retrieve = lambda q: []
     logger.warning(f"ChromaDB not ready (run ingest.py first): {e}")
 
-TEXT_MODEL = "llama3.2"
+TEXT_MODEL = "llama-3.3-70b-versatile"
 VISION_MODEL = "llava"
 
-
-@app.on_event("startup")
-async def warmup_model():
-    """Load the text model into RAM at startup so the first user request is fast."""
-    try:
-        loop = asyncio.get_event_loop()
-        await loop.run_in_executor(
-            None,
-            lambda: ollama.chat(
-                model=TEXT_MODEL,
-                messages=[{"role": "user", "content": "hi"}],
-                options={"num_predict": 1},
-            ),
-        )
-        logger.info(f"Model {TEXT_MODEL} warmed up and ready.")
-    except Exception as e:
-        logger.warning(f"Model warmup failed (will load on first request): {e}")
+groq_client = Groq(api_key=os.environ.get("GROQ_API_KEY"))
 
 # ─────────────────────────────────────────────
 # PHI SCRUBBING
@@ -194,8 +174,10 @@ def generate_question_script(conversation_history: list[dict]) -> list[str]:
         messages.extend(conversation_history)
         messages.append({"role": "user", "content": "Please generate my question list now."})
 
-        response = ollama.chat(model=TEXT_MODEL, messages=messages)
-        raw = response["message"]["content"].strip()
+        response = groq_client.chat.completions.create(
+            model=TEXT_MODEL, messages=messages, max_tokens=300
+        )
+        raw = response.choices[0].message.content.strip()
 
         lines = raw.split("\n")
         questions = [
@@ -248,16 +230,16 @@ async def chat_stream_generator(request: ChatRequest):
         messages.extend(request.conversation_history)
         messages.append({"role": "user", "content": augmented_prompt})
 
-        # 6. Stream Ollama generation
-        # Buffer the first line to detect and silently discard the GATHERING:/TRIAGE:
-        # prefix before it reaches the client. Once the prefix line is resolved,
-        # stream remaining tokens normally.
+        # 6. Stream Groq generation
+        # Buffer the first line to detect and silently discard the TRIAGE: Level X
+        # prefix before it reaches the client. Once resolved, stream normally.
         bot_reply = ""
         try:
-            response = ollama.chat(
+            response = groq_client.chat.completions.create(
                 model=TEXT_MODEL,
                 messages=messages,
-                options={"temperature": 0.3, "num_predict": 350},
+                temperature=0.3,
+                max_tokens=350,
                 stream=True,
             )
 
@@ -265,7 +247,7 @@ async def chat_stream_generator(request: ChatRequest):
             stream_buffer = ""        # accumulates tokens until first newline
 
             for chunk in response:
-                token = chunk.get("message", {}).get("content", "")
+                token = chunk.choices[0].delta.content or ""
                 if not token:
                     continue
                 bot_reply += token
@@ -284,18 +266,15 @@ async def chat_stream_generator(request: ChatRequest):
                         prefix_resolved = True
                         remainder = stream_buffer[newline_pos + 1:]
                         if not is_prefix:
-                            # No recognised prefix — send everything buffered so far
                             yield (json.dumps({"type": "chunk", "content": stream_buffer}) + "\n").encode("utf-8")
                         elif remainder:
-                            # Prefix discarded; stream only what followed it
                             yield (json.dumps({"type": "chunk", "content": remainder}) + "\n").encode("utf-8")
                         stream_buffer = ""
 
-            # Response ended without ever finding a newline (prefix and message on
-            # the same line, e.g. "GATHERING: How long have you had this?")
+            # Response ended without a newline — strip inline prefix if present
             if not prefix_resolved and stream_buffer:
                 cleaned = re.sub(
-                    r'^\s*(GATHERING:|TRIAGE:\s*Level\s*[1-4])\s*',
+                    r'^\s*TRIAGE:\s*Level\s*[1-4]\s*',
                     '', stream_buffer, flags=re.IGNORECASE
                 )
                 if cleaned:

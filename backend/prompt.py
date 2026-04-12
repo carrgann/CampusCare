@@ -91,6 +91,9 @@ QUESTION SCRIPTING:
 When routing a student to a clinic (Levels 2-3), always offer to help them prepare
 a list of questions to ask their provider. Frame this as: "Would you like me to help
 you write down the questions to bring to your appointment so you do not forget anything?"
+For Level 1 (self-care) responses, do NOT mention doctors, appointments, or offer to
+script questions — the student does not need to see anyone, so bringing it up is
+confusing and undermines the self-care message.
 """
 
 # ─────────────────────────────────────────────

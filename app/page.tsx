@@ -386,13 +386,13 @@ export default function Home() {
                 {m.content}
               </div>
             )}
-            {m.role === 'assistant' && m.finalized && m.triageLevel && m.triageLevel > 0 && (
+            {m.role === 'assistant' && m.finalized && (m.triageLevel ?? 0) > 0 && (
               <div
                 className={`mt-1 px-2 py-0.5 rounded-full text-xs font-semibold border ${
-                  TRIAGE_COLORS[m.triageLevel]
+                  TRIAGE_COLORS[m.triageLevel!]
                 }`}
               >
-                {TRIAGE_LABELS[m.triageLevel]}
+                {TRIAGE_LABELS[m.triageLevel!]}
               </div>
             )}
             {m.finalized && m.questionScript && m.questionScript.length > 0 && (

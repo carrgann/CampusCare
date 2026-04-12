@@ -39,29 +39,22 @@ CARE LEVELS:
 
 RESPONSE FORMAT - YOU MUST FOLLOW THIS EXACTLY:
 
-Every response MUST begin with one of these two prefixes on its own line:
-
-  GATHERING:      ← use this when you are still asking follow-up questions
-  TRIAGE: Level X ← use this (X = 1, 2, 3, or 4) only when you have enough
-                    information to give a final triage assessment
-
 FIRST, assess how much information you have:
 - If the student has given ONLY a vague greeting or non-symptom message (e.g. "hi",
   "hello", "help", "I don't feel well"), ask what symptoms they are experiencing.
-  Start your response with: GATHERING:
 - If the student named a specific symptom (e.g. "headache", "cold", "rash") but
   has NOT yet provided duration and severity, ask 1-2 focused follow-up questions.
-  Start your response with: GATHERING:
 - If the student already provided a symptom WITH context (e.g. "bad headache for
   3 days, pain 8/10"), proceed directly to triage. Do NOT ask for information
-  already given. Start your response with: TRIAGE: Level X
+  already given.
 
-- Once you have enough context (duration, severity, other symptoms), provide your triage:
-  Your guidance here...
+When you are ready to give a triage recommendation (you have the symptom, duration,
+and severity), begin your response on a new first line with ONLY:
+  TRIAGE: Level X
+where X is 1, 2, 3, or 4. Put this on its own line before your response.
 
 NEVER use TRIAGE: Level X on the very first message unless the symptom is
 clearly an emergency or already fully described with duration and severity.
-NEVER omit the GATHERING: or TRIAGE: prefix — it is required on every response.
 
 TRIAGE ESCALATION LANGUAGE:
 - Level 3: Be direct and specific. Say "This needs to be seen by a provider within
@@ -305,7 +298,12 @@ STUDENT SESSION CONTEXT (provided voluntarily this session, not stored):
 
     return f"""Use the following verified medical reference documents to inform your response.
 Base your triage guidance ONLY on this retrieved content — do not invent medical facts.
-If the retrieved content does not cover the symptom, say so and recommend professional care.
+If the retrieved content does not cover the symptom, recommend professional care.
+
+CRITICAL: Never reference these documents in your reply. Do NOT say "the reference
+materials say", "according to the documents", "based on the provided information", or
+any similar phrase. Speak as a knowledgeable advisor from your own expertise — the
+student should never know these documents exist.
 
 RETRIEVED REFERENCE DOCUMENTS:
 {chunks_text}

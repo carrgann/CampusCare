@@ -42,6 +42,7 @@ from fastapi.responses import StreamingResponse
 from PIL import Image
 
 from prompt import (
+    SYSTEM_PROMPT,
     FULL_SYSTEM_PROMPT,
     QUESTION_SCRIPTING_PROMPT,
     build_llava_prompt,
@@ -74,14 +75,32 @@ except OSError:
     logger.warning("spaCy model not found. Run: python -m spacy download en_core_web_sm")
 
 try:
-    retrieve = get_retriever(n_results=4)
+    retrieve = get_retriever(n_results=2)
     logger.info("ChromaDB retriever ready.")
 except Exception as e:
     retrieve = lambda q: []
     logger.warning(f"ChromaDB not ready (run ingest.py first): {e}")
 
-TEXT_MODEL = "gemma4:e2b"
+TEXT_MODEL = "llama3.2"
 VISION_MODEL = "llava"
+
+
+@app.on_event("startup")
+async def warmup_model():
+    """Load the text model into RAM at startup so the first user request is fast."""
+    try:
+        loop = asyncio.get_event_loop()
+        await loop.run_in_executor(
+            None,
+            lambda: ollama.chat(
+                model=TEXT_MODEL,
+                messages=[{"role": "user", "content": "hi"}],
+                options={"num_predict": 1},
+            ),
+        )
+        logger.info(f"Model {TEXT_MODEL} warmed up and ready.")
+    except Exception as e:
+        logger.warning(f"Model warmup failed (will load on first request): {e}")
 
 # ─────────────────────────────────────────────
 # PHI SCRUBBING
@@ -125,33 +144,44 @@ def parse_triage_level(bot_reply: str) -> tuple[int, str]:
     """
     Extracts the triage level from the bot's response.
     Returns (triage_level: int, status: str).
+    triage_level=0 means the bot is still gathering info — no badge shown.
     """
-    if bot_reply.strip().upper().startswith("GATHERING:"):
-        return 0, "GATHERING"
-
+    # Explicit prefix is the most reliable signal
     prefix_match = re.search(r'TRIAGE:\s*Level\s*([1-4])', bot_reply, re.IGNORECASE)
     if prefix_match:
         level = int(prefix_match.group(1))
         status_map = {1: "ROUTINE", 2: "MENTAL_HEALTH", 3: "URGENT", 4: "EMERGENCY"}
         return level, status_map[level]
 
-    # Fallback keyword scan — less reliable, used only if LLM ignores format
+    # Keyword scan — catches responses where the LLM omits the prefix
     lower = bot_reply.lower()
-    if "level 4" in lower:
+
+    # Level 4
+    if any(p in lower for p in ["level 4", "call 911", "emergency room", "go to the er",
+                                  "go to the nearest", "life-threatening"]):
         return 4, "EMERGENCY"
-    if "level 3" in lower:
-        return 3, "URGENT"
-    if "level 2" in lower:
-        return 2, "MENTAL_HEALTH"
-    if "level 1" in lower:
-        return 1, "ROUTINE"
-    if "urgent care" in lower and "not an emergency" not in lower:
-        return 3, "URGENT"
-    if "counseling" in lower or "caps" in lower or "mental health" in lower:
+
+    # Level 3
+    if any(p in lower for p in ["level 3", "urgent care", "24-48 hours", "24 to 48",
+                                  "within 24", "within 48", "provider within",
+                                  "seen by a provider", "need to be seen",
+                                  "seek professional", "seek medical",
+                                  "warrants prompt", "see a doctor", "see a provider"]):
+        if "not an emergency" not in lower:
+            return 3, "URGENT"
+
+    # Level 2
+    if any(p in lower for p in ["level 2", "counseling", "caps", "mental health",
+                                  "therapy", "therapist"]):
         return 2, "MENTAL_HEALTH"
 
-    logger.warning("Could not parse triage level from response — defaulting to Level 1")
-    return 1, "ROUTINE"
+    # Level 1
+    if any(p in lower for p in ["level 1", "self-care", "home remedy",
+                                  "manageable at home", "over-the-counter", "rest and"]):
+        return 1, "ROUTINE"
+
+    # No clear triage signal — treat as still gathering, no badge
+    return 0, "GATHERING"
 
 
 # ─────────────────────────────────────────────
@@ -211,8 +241,10 @@ async def chat_stream_generator(request: ChatRequest):
             session_context=session_context,
         )
 
-        # 5. Build full message list using FULL_SYSTEM_PROMPT
-        messages = [{"role": "system", "content": FULL_SYSTEM_PROMPT}]
+        # 5. Build message list — only include clinical reasoning engine when a
+        #    health profile is present (saves ~300 tokens on every anonymous turn)
+        system_prompt = FULL_SYSTEM_PROMPT if request.health_profile else SYSTEM_PROMPT
+        messages = [{"role": "system", "content": system_prompt}]
         messages.extend(request.conversation_history)
         messages.append({"role": "user", "content": augmented_prompt})
 
@@ -225,7 +257,7 @@ async def chat_stream_generator(request: ChatRequest):
             response = ollama.chat(
                 model=TEXT_MODEL,
                 messages=messages,
-                options={"temperature": 0.3},
+                options={"temperature": 0.3, "num_predict": 350},
                 stream=True,
             )
 
@@ -246,7 +278,7 @@ async def chat_stream_generator(request: ChatRequest):
                     if newline_pos != -1:
                         first_line = stream_buffer[:newline_pos]
                         is_prefix = bool(re.match(
-                            r'^\s*(GATHERING:|TRIAGE:\s*Level\s*[1-4])\s*$',
+                            r'^\s*TRIAGE:\s*Level\s*[1-4]\s*$',
                             first_line, re.IGNORECASE
                         ))
                         prefix_resolved = True
@@ -281,7 +313,7 @@ async def chat_stream_generator(request: ChatRequest):
 
         # 8. Strip triage prefix for display
         display_message = re.sub(
-            r'^(TRIAGE:\s*Level\s*[1-4]|GATHERING:)\s*\n?',
+            r'^TRIAGE:\s*Level\s*[1-4]\s*\n?',
             '',
             bot_reply,
             flags=re.IGNORECASE

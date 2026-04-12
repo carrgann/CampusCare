@@ -290,9 +290,10 @@ async def chat_stream_generator(request: ChatRequest):
         # 7. Parse triage level
         triage_level, status = parse_triage_level(bot_reply)
 
-        # 8. Strip triage prefix for display
+        # 8. Strip triage prefix for display — remove from anywhere in the string,
+        #    not just the start, since the LLM occasionally places it mid/end.
         display_message = re.sub(
-            r'^TRIAGE:\s*Level\s*[1-4]\s*\n?',
+            r'\s*TRIAGE:\s*Level\s*[1-4]\s*\n?',
             '',
             bot_reply,
             flags=re.IGNORECASE
@@ -326,9 +327,9 @@ async def chat_stream_generator(request: ChatRequest):
             }) + "\n").encode("utf-8")
             return
 
-        # 11. Generate question script if enough conversation depth
+        # 11. Generate question script for all clinic-level triage
         question_script = None
-        if triage_level in (2, 3) and len(request.conversation_history) >= 4:
+        if triage_level in (2, 3):
             question_script = generate_question_script(request.conversation_history)
 
         # 12. Return final response

@@ -1,8 +1,18 @@
 'use client';
 
 import { useState, useRef, useEffect, type ChangeEvent } from 'react';
+import Image from 'next/image';
+import HealthProfileSidebar, {
+  HealthProfile,
+  DEFAULT_HEALTH_PROFILE,
+  serializeProfileForPrompt,
+} from './components/HealthProfile';
 
-type TriageLevel = 0 | 1 | 2 | 3 | 4;
+// ─────────────────────────────────────────────
+// TYPES
+// ─────────────────────────────────────────────
+
+export type TriageLevel = 0 | 1 | 2 | 3 | 4;
 type MessageRole = 'user' | 'assistant' | 'system';
 
 type Message = {
@@ -11,13 +21,7 @@ type Message = {
   content: string;
   triageLevel?: TriageLevel;
   questionScript?: string[];
-};
-
-type SessionContext = {
-  age: string;
-  knownAllergies: string;
-  currentMedications: string;
-  relevantHistory: string;
+  finalized?: boolean;
 };
 
 type ChatResponse = {
@@ -27,8 +31,12 @@ type ChatResponse = {
   show_emergency_modal: boolean;
 };
 
+// ─────────────────────────────────────────────
+// CONSTANTS
+// ─────────────────────────────────────────────
+
 const TRIAGE_COLORS: Record<TriageLevel, string> = {
-  0: '', // For "gathering" state, no badge
+  0: '',
   1: 'bg-green-100 border-green-400 text-green-900',
   2: 'bg-blue-100 border-blue-400 text-blue-900',
   3: 'bg-yellow-100 border-yellow-500 text-yellow-900',
@@ -36,28 +44,27 @@ const TRIAGE_COLORS: Record<TriageLevel, string> = {
 };
 
 const TRIAGE_LABELS: Record<TriageLevel, string> = {
-  0: 'Gathering info...', // For "gathering" state no badge
+  0: 'Gathering info...',
   1: 'Self-Care',
   2: 'Mental Health / Counseling',
   3: 'Urgent Care (48–72 hrs)',
   4: '🚨 Emergency',
 };
 
+// ─────────────────────────────────────────────
+// COMPONENT
+// ─────────────────────────────────────────────
+
 export default function Home() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isEmergencyModalOpen, setIsEmergencyModalOpen] = useState(false);
-  const [isContextModalOpen, setIsContextModalOpen] = useState(false);
+  const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [pendingImage, setPendingImage] = useState<File | null>(null);
 
-  const [sessionContext, setSessionContext] = useState<SessionContext>({
-    age: '',
-    knownAllergies: '',
-    currentMedications: '',
-    relevantHistory: '',
-  });
+  const [profile, setProfile] = useState<HealthProfile>(DEFAULT_HEALTH_PROFILE);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -66,19 +73,35 @@ export default function Home() {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
-  const buildSessionContextString = (): string => {
-    const parts: string[] = [];
-    if (sessionContext.age) parts.push(`Age: ${sessionContext.age}`);
-    if (sessionContext.knownAllergies) parts.push(`Known allergies: ${sessionContext.knownAllergies}`);
-    if (sessionContext.currentMedications) parts.push(`Current medications: ${sessionContext.currentMedications}`);
-    if (sessionContext.relevantHistory) parts.push(`Relevant health history: ${sessionContext.relevantHistory}`);
-    return parts.join(' | ');
-  };
+  // ─────────────────────────────────────────────
+  // HELPERS
+  // ─────────────────────────────────────────────
 
   const buildHistory = () =>
     messages
       .filter((m) => m.role !== 'system')
       .map((m) => ({ role: m.role, content: m.content }));
+
+  // FIX: updated to use array fields from the new ClinicalHistory + FamilyHistory types.
+  // chronic_conditions, allergies, vaccines are now string[] not strings.
+  // family_history now has a `custom` array in addition to boolean flags.
+  const hasProfileData =
+    !!profile.vitals.age ||
+    !!profile.campus_load.credit_hours ||
+    profile.clinical_history.chronic_conditions.length > 0 ||
+    profile.clinical_history.custom_conditions.length > 0 ||
+    profile.clinical_history.allergies.length > 0 ||
+    profile.clinical_history.custom_allergies.length > 0 ||
+    profile.clinical_history.recent_vaccines.length > 0 ||
+    profile.clinical_history.custom_vaccines.length > 0 ||
+    !!profile.clinical_history.current_medications.trim() ||
+    Object.entries(profile.family_history)
+      .some(([key, val]) => key !== 'custom' && val === true) ||
+    profile.family_history.custom.length > 0;
+
+  // ─────────────────────────────────────────────
+  // TEXT CHAT SUBMIT
+  // ─────────────────────────────────────────────
 
   const handleSubmit = async () => {
     const trimmed = input.trim();
@@ -105,7 +128,53 @@ export default function Home() {
         body: JSON.stringify({
           user_input: trimmed,
           conversation_history: buildHistory(),
-          session_context: buildSessionContextString(),
+          health_profile: {
+            vitals: {
+              age: profile.vitals.age ? parseInt(profile.vitals.age) : null,
+              sex: profile.vitals.sex || null,
+              // FIX: pass sex_custom so backend can use it when sex === 'other'
+              sex_custom: profile.vitals.sex === 'other' ? (profile.vitals.sex_custom || null) : null,
+              height_in: profile.vitals.height_in ? parseFloat(profile.vitals.height_in) : null,
+              weight_lbs: profile.vitals.weight_lbs ? parseFloat(profile.vitals.weight_lbs) : null,
+            },
+            campus_load: {
+              credit_hours: profile.campus_load.credit_hours
+                ? parseInt(profile.campus_load.credit_hours)
+                : null,
+              stem_credit_hours: profile.campus_load.stem_credit_hours
+                ? parseInt(profile.campus_load.stem_credit_hours)
+                : null,
+              work_hours_per_week: profile.campus_load.work_hours_per_week
+                ? parseInt(profile.campus_load.work_hours_per_week)
+                : null,
+              extracurricular_hours_per_week: profile.campus_load.extracurricular_hours_per_week
+                ? parseInt(profile.campus_load.extracurricular_hours_per_week)
+                : null,
+              living_situation: profile.campus_load.living_situation || null,
+            },
+            // FIX: conditions, allergies, vaccines are now already string[] — no more .split(',')
+            clinical_history: {
+              chronic_conditions: profile.clinical_history.chronic_conditions,
+              custom_conditions: profile.clinical_history.custom_conditions,
+              current_medications: profile.clinical_history.current_medications.trim(),
+              allergies: profile.clinical_history.allergies,
+              custom_allergies: profile.clinical_history.custom_allergies,
+              recent_vaccines: profile.clinical_history.recent_vaccines,
+              custom_vaccines: profile.clinical_history.custom_vaccines,
+            },
+            // FIX: family_history now includes the custom string[] field
+            family_history: {
+              heart_disease: profile.family_history.heart_disease,
+              diabetes: profile.family_history.diabetes,
+              hypertension: profile.family_history.hypertension,
+              stroke: profile.family_history.stroke,
+              cancer: profile.family_history.cancer,
+              mental_illness: profile.family_history.mental_illness,
+              autoimmune: profile.family_history.autoimmune,
+              asthma_or_allergies: profile.family_history.asthma_or_allergies,
+              custom: profile.family_history.custom,
+            },
+          },
         }),
       });
 
@@ -115,154 +184,93 @@ export default function Home() {
       let accumulatedMessage = '';
       let responseData: ChatResponse | null = null;
 
-      // Read stream line by line
       const reader = res.body?.getReader();
       const decoder = new TextDecoder();
       if (!reader) throw new Error('No response body');
 
       let buffer = '';
-      let updateTimer: NodeJS.Timeout | null = null;
-      const BATCH_UPDATE_INTERVAL = 100; // ms - batch updates to reduce re-renders
+      let updateTimer: ReturnType<typeof setTimeout> | null = null;
 
-      const flushUpdate = () => {
+      const flushUpdate = (isFinal = false) => {
         if (updateTimer) clearTimeout(updateTimer);
-        if (!accumulatedMessage) return; // don't render empty bubble
+        const contentToRender = accumulatedMessage
+          .replace(/^(TRIAGE:\s*Level\s*[1-4]|GATHERING:)\s*\n?/i, '')
+          .trim();
+
+        if (!contentToRender && !isFinal) return;
+
         setMessages((prev) => {
           const exists = prev.find((msg) => msg.id === assistantMsgId);
           if (exists) {
             return prev.map((msg) =>
-              msg.id === assistantMsgId
-                ? { ...msg, content: accumulatedMessage }
-                : msg
+              msg.id === assistantMsgId ? { ...msg, content: contentToRender } : msg
             );
           } else {
-            // First chunk — create the message now
             return [
               ...prev,
               {
                 id: assistantMsgId,
                 role: 'assistant' as MessageRole,
-                content: accumulatedMessage,
-                triageLevel: 0 as TriageLevel,
+                content: contentToRender,
+                finalized: false,
               },
             ];
           }
         });
       };
 
-      const scheduleUpdate = () => {
-        if (updateTimer) clearTimeout(updateTimer);
-        updateTimer = setTimeout(flushUpdate, BATCH_UPDATE_INTERVAL);
-      };
-
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split('\n');
-
-        // Process all complete lines
         for (let i = 0; i < lines.length - 1; i++) {
           const line = lines[i].trim();
           if (!line) continue;
-
           try {
             const event = JSON.parse(line);
-
             if (event.type === 'chunk') {
-              // Accumulate message chunks
               accumulatedMessage += event.content;
-              // Batch updates instead of updating on every chunk
-              scheduleUpdate();
+              if (updateTimer) clearTimeout(updateTimer);
+              updateTimer = setTimeout(() => flushUpdate(false), 80);
             } else if (event.type === 'complete') {
-              // Store final response data
               responseData = event.data;
-            } else if (event.type === 'error') {
-              throw new Error(event.message);
             }
           } catch (e) {
-            // Skip lines that aren't valid JSON
-            console.warn('Failed to parse stream line:', line, e);
+            console.warn(e);
           }
         }
-
-        // Keep incomplete line in buffer
         buffer = lines[lines.length - 1];
       }
 
-      // After the while loop, strip prefix from accumulated message
-      accumulatedMessage = accumulatedMessage
-        .replace(/^(TRIAGE:\s*Level\s*[1-4]|GATHERING:)\s*\n?/i, '')
-        .trim();
-      flushUpdate();
+      flushUpdate(true);
 
-      // Flush any pending updates
-      if (updateTimer) clearTimeout(updateTimer);
-      flushUpdate();
-
-      // Process any remaining buffer
-      if (buffer.trim()) {
-        try {
-          const event = JSON.parse(buffer);
-          if (event.type === 'complete') {
-            responseData = event.data;
-          }
-        } catch (e) {
-          console.warn('Failed to parse final buffer:', buffer, e);
-        }
-      }
-
-      // Update message with final data
       if (responseData) {
         setMessages((prev) =>
           prev.map((msg) =>
             msg.id === assistantMsgId
               ? {
                   ...msg,
-                  content: responseData!.message || accumulatedMessage,
-                  triageLevel: responseData!.triage_level ?? 0,
+                  content: responseData!.message || msg.content,
+                  triageLevel: (responseData!.triage_level ?? 0) as TriageLevel,
                   questionScript: responseData!.question_script,
+                  finalized: true,
                 }
               : msg
           )
         );
-        if (responseData.show_emergency_modal) {
-          setIsEmergencyModalOpen(true);
-        }
-      } else {
-        // complete event never arrived — show whatever we accumulated
-        setMessages((prev) =>
-          prev.map((msg) =>
-            msg.id === assistantMsgId
-              ? {
-                  ...msg,
-                  // Strip the TRIAGE:/GATHERING: prefix if it leaked into the stream
-                  content: accumulatedMessage
-                    .replace(/^(TRIAGE:\s*Level\s*[1-4]|GATHERING:)\s*\n?/i, '')
-                    .trim(),
-                  triageLevel: 0,
-                }
-              : msg
-          )
-        );
+        if (responseData.show_emergency_modal) setIsEmergencyModalOpen(true);
       }
     } catch (err) {
-      console.error('Chat error:', err);
-      const errorMessage = err instanceof Error ? err.message : 'Unknown error';
-      console.error('Error details:', errorMessage);
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: (Date.now() + 1).toString(),
-          role: 'assistant',
-          content: `Connection error: ${errorMessage}. Check browser console for details.`,
-        },
-      ]);
+      console.error(err);
     } finally {
       setIsLoading(false);
     }
   };
+
+  // ─────────────────────────────────────────────
+  // IMAGE SUBMIT
+  // ─────────────────────────────────────────────
 
   const handleImageSubmit = async (file: File, description: string) => {
     const userMsg: Message = {
@@ -271,47 +279,37 @@ export default function Home() {
       content: description ? `[Image uploaded] ${description}` : '[Image uploaded for visual triage]',
     };
     setMessages((prev) => [...prev, userMsg]);
-    setInput('');
-    setImagePreview(null);
-    setPendingImage(null);
     setIsLoading(true);
+    setPendingImage(null);
+    setImagePreview(null);
 
     try {
       const formData = new FormData();
       formData.append('image', file);
       formData.append('symptom_description', description);
-      formData.append('session_context', buildSessionContextString()); 
-
+      // Image endpoint uses the serialized string — serializeProfileForPrompt handles
+      // merging preset + custom arrays from the updated ClinicalHistory/FamilyHistory types
+      formData.append('session_context', serializeProfileForPrompt(profile));
 
       const res = await fetch('http://localhost:8000/api/triage-image', {
         method: 'POST',
         body: formData,
       });
 
-      if (!res.ok) throw new Error(`Server error: ${res.status}`);
       const data = await res.json();
-
-      if (data.show_emergency_modal) setIsEmergencyModalOpen(true);
-
       setMessages((prev) => [
         ...prev,
         {
-          id: (Date.now() + 1).toString(),
+          id: Date.now().toString(),
           role: 'assistant',
           content: data.message,
-          triageLevel: data.triage_level,
+          triageLevel: data.triage_level as TriageLevel,
+          finalized: true,
         },
       ]);
+      if (data.show_emergency_modal) setIsEmergencyModalOpen(true);
     } catch (err) {
-      console.error('Image error:', err);
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: (Date.now() + 1).toString(),
-          role: 'assistant',
-          content: "I couldn't analyze the image. Please describe what you're seeing in text.",
-        },
-      ]);
+      console.error(err);
     } finally {
       setIsLoading(false);
     }
@@ -326,32 +324,42 @@ export default function Home() {
     reader.readAsDataURL(file);
   };
 
-  const hasSessionContext = Object.values(sessionContext).some((v) => v.trim());
+  // ─────────────────────────────────────────────
+  // RENDER
+  // ─────────────────────────────────────────────
 
   return (
     <div className="flex flex-col h-screen max-w-md mx-auto bg-[#F4F7F6] shadow-lg relative overflow-hidden">
+
+      {/* Health Profile Sidebar */}
+      <HealthProfileSidebar
+        profile={profile}
+        setProfile={setProfile}
+        isOpen={isProfileOpen}
+        onClose={() => setIsProfileOpen(false)}
+      />
 
       {/* Header */}
       <header className="flex justify-between items-center p-4 bg-[#8FBC8F] text-white shadow-md z-10">
         <div className="flex items-center gap-2">
           <div>
             <h1 className="font-semibold text-lg">CampusCare</h1>
-            <p className="text-xs opacity-80">Triage & Self-Care Guide</p>
+            <p className="text-xs opacity-80">UNC Student Health Guide</p>
           </div>
           <button
-            onClick={() => setIsContextModalOpen(true)}
+            onClick={() => setIsProfileOpen(true)}
             className={`ml-2 px-2 py-1 rounded-full text-xs font-medium border transition-colors ${
-              hasSessionContext
+              hasProfileData
                 ? 'bg-white text-[#5D8AA8] border-white'
-                : 'bg-transparent text-white border-white/60 hover:border-white'
+                : 'bg-transparent border-white/60 text-white'
             }`}
           >
-            {hasSessionContext ? '✓ My Info' : '+ My Info'}
+            {hasProfileData ? '✓ My Health' : '+ My Health'}
           </button>
         </div>
         <button
           onClick={() => setIsEmergencyModalOpen(true)}
-          className="bg-white text-[#D9534F] border-2 border-[#D9534F] px-3 py-1 rounded-full text-sm font-bold hover:bg-[#D9534F] hover:text-white transition-colors"
+          className="bg-white text-[#D9534F] border-2 border-[#D9534F] px-3 py-1 rounded-full text-sm font-bold"
         >
           EMERGENCY
         </button>
@@ -359,25 +367,15 @@ export default function Home() {
 
       {/* Chat Area */}
       <main className="flex-1 overflow-y-auto p-4 space-y-4">
-        <div className="bg-[#5D8AA8] text-white p-3 rounded-2xl rounded-tl-sm max-w-[85%] shadow-sm">
-          Hi! I&apos;m CampusCare. I can help figure out the right level of care for what you&apos;re feeling,
-          suggest home remedies, or help you prep questions for a clinic visit. What&apos;s going on today?
+        <div className="bg-[#5D8AA8] text-white p-3 rounded-2xl rounded-tl-sm max-w-[85%] shadow-sm text-sm">
+          Hi! I&apos;m CampusCare. Tell me what&apos;s going on. If you haven&apos;t yet, tap{' '}
+          <strong>+ My Health</strong> to fill out your health profile — it helps me give more
+          accurate triage.
         </div>
-
-        {!hasSessionContext && (
-          <div className="text-center">
-            <button
-              onClick={() => setIsContextModalOpen(true)}
-              className="text-xs text-[#5D8AA8] underline hover:text-[#4682B4]"
-            >
-              Optionally add health info (allergies, meds) for better triage →
-            </button>
-          </div>
-        )}
 
         {messages.map((m) => (
           <div key={m.id} className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
-            {m.content && (
+            {m.content && m.content.trim().length > 0 && (
               <div
                 className={`p-3 rounded-2xl max-w-[85%] shadow-sm text-sm ${
                   m.role === 'user'
@@ -388,163 +386,134 @@ export default function Home() {
                 {m.content}
               </div>
             )}
-            {m.triageLevel !== undefined && m.triageLevel > 0 && m.role === 'assistant' && (
-              <div className={`mt-1 px-2 py-0.5 rounded-full text-xs font-semibold border ${TRIAGE_COLORS[m.triageLevel]}`}>
+            {m.role === 'assistant' && m.finalized && m.triageLevel && m.triageLevel > 0 && (
+              <div
+                className={`mt-1 px-2 py-0.5 rounded-full text-xs font-semibold border ${
+                  TRIAGE_COLORS[m.triageLevel]
+                }`}
+              >
                 {TRIAGE_LABELS[m.triageLevel]}
               </div>
             )}
-
-            {m.questionScript && m.questionScript.length > 0 && (
-              <div className="mt-2 max-w-[85%] bg-white border border-[#8FBC8F] rounded-xl p-3 shadow-sm">
-                <p className="text-xs font-semibold text-[#2F4F4F] mb-2">📋 Questions to bring to your visit:</p>
-                <ol className="text-xs text-gray-700 space-y-1 list-decimal list-inside">
+            {m.finalized && m.questionScript && m.questionScript.length > 0 && (
+              <div className="mt-2 max-w-[85%] bg-white border border-[#8FBC8F] rounded-xl p-3 shadow-sm text-xs">
+                <p className="font-semibold text-[#2F4F4F] mb-1">📋 Questions for your provider:</p>
+                <ul className="list-disc list-inside space-y-1 text-gray-700">
                   {m.questionScript.map((q, i) => (
                     <li key={i}>{q}</li>
                   ))}
-                </ol>
+                </ul>
               </div>
             )}
           </div>
         ))}
 
         {isLoading && (
-          <div className="bg-[#5D8AA8] text-white p-3 rounded-2xl rounded-tl-sm max-w-[85%] shadow-sm">
-            <span className="animate-pulse">Thinking...</span>
+          <div className="bg-[#5D8AA8] text-white p-3 rounded-2xl rounded-tl-sm max-w-[85%] shadow-sm animate-pulse text-sm">
+            Thinking...
           </div>
         )}
-
         <div ref={messagesEndRef} />
       </main>
 
-      {/* Image Preview Bar */}
-      {imagePreview && (
-        <div className="px-3 py-2 bg-white border-t border-gray-200 flex items-center gap-2">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={imagePreview} alt="Preview" className="w-12 h-12 object-cover rounded-lg border" />
-          <p className="text-xs text-gray-500 flex-1">Image ready — add a description or send now</p>
-          <button
-            onClick={() => { setImagePreview(null); setPendingImage(null); }}
-            className="text-gray-400 hover:text-gray-600 text-lg leading-none"
-          >
-            ×
-          </button>
-        </div>
-      )}
-
-      {/* Input Footer — NO <form> tag, button uses onClick */}
-      <footer className="p-3 bg-white border-t border-gray-200 flex items-center gap-2">
-        <label className="cursor-pointer text-[#5D8AA8] p-2 hover:bg-gray-100 rounded-full transition-colors">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/jpeg,image/png,image/webp"
-            className="hidden"
-            onChange={handleImageSelect}
-          />
-          <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2"
-              d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
-          </svg>
-        </label>
-
-        <div className="flex-1 flex gap-2 items-center">
+      {/* Footer */}
+      <footer className="p-3 bg-white border-t border-gray-200 flex flex-col gap-2">
+        {imagePreview && (
+          <div className="flex items-center gap-2 mb-2 p-1 bg-gray-50 rounded-lg">
+            <Image
+              src={imagePreview}
+              alt="Preview"
+              width={40}
+              height={40}
+              className="object-cover rounded border"
+            />
+            <button
+              onClick={() => {
+                setImagePreview(null);
+                setPendingImage(null);
+              }}
+              className="text-xs text-red-500"
+            >
+              Remove
+            </button>
+          </div>
+        )}
+        <div className="flex items-center gap-2">
+          <label className="cursor-pointer text-[#5D8AA8] p-2 hover:bg-gray-100 rounded-full">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={handleImageSelect}
+            />
+            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth="2"
+                d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"
+              />
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth="2"
+                d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"
+              />
+            </svg>
+          </label>
           <input
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                handleSubmit();
-              }
-            }}
-            placeholder={pendingImage ? 'Describe the image (optional)...' : 'Type your symptoms...'}
-            className="flex-1 border border-gray-300 rounded-full px-4 py-2 text-sm focus:outline-none focus:border-[#8FBC8F] focus:ring-1 focus:ring-[#8FBC8F]"
+            onKeyDown={(e) => e.key === 'Enter' && handleSubmit()}
+            placeholder="Type symptoms..."
+            className="flex-1 border rounded-full px-4 py-2 text-sm focus:outline-none focus:border-[#8FBC8F]"
           />
           <button
             onClick={handleSubmit}
-            disabled={isLoading || (!input.trim() && !pendingImage)}
-            className="text-white bg-[#5D8AA8] p-2 rounded-full hover:bg-[#4682B4] disabled:opacity-40 transition-colors"
+            disabled={isLoading}
+            className="text-white bg-[#5D8AA8] p-2 rounded-full disabled:opacity-50"
           >
-            <svg className="w-5 h-5 ml-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth="2"
+                d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"
+              />
             </svg>
           </button>
         </div>
       </footer>
 
-      {/* Session Context Modal */}
-      {isContextModalOpen && (
-        <div className="absolute inset-0 bg-black/60 flex items-end justify-center z-50 backdrop-blur-sm">
-          <div className="bg-white w-full rounded-t-2xl p-6 shadow-2xl max-h-[80vh] overflow-y-auto">
-            <h2 className="text-[#2F4F4F] text-lg font-bold mb-1">Your Health Info</h2>
-            <p className="text-xs text-gray-500 mb-4">
-              This info is only used during this chat session and is never saved or stored.
-            </p>
-            <div className="space-y-3">
-              {(
-                [
-                  { key: 'age', label: 'Age', placeholder: 'e.g. 20' },
-                  { key: 'knownAllergies', label: 'Known allergies', placeholder: 'e.g. penicillin, peanuts' },
-                  { key: 'currentMedications', label: 'Current medications', placeholder: 'e.g. birth control, Adderall' },
-                  { key: 'relevantHistory', label: 'Relevant health history', placeholder: 'e.g. asthma, diabetes' },
-                ] as { key: keyof SessionContext; label: string; placeholder: string }[]
-              ).map(({ key, label, placeholder }) => (
-                <div key={key}>
-                  <label className="text-xs font-medium text-gray-600 block mb-1">{label}</label>
-                  <input
-                    value={sessionContext[key]}
-                    onChange={(e) => setSessionContext((prev) => ({ ...prev, [key]: e.target.value }))}
-                    placeholder={placeholder}
-                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#8FBC8F]"
-                  />
-                </div>
-              ))}
-            </div>
-            <div className="flex gap-2 mt-5">
-              <button
-                onClick={() => setIsContextModalOpen(false)}
-                className="flex-1 bg-[#8FBC8F] text-white py-2 rounded-xl font-semibold text-sm"
-              >
-                Save for this session
-              </button>
-              <button
-                onClick={() => {
-                  setSessionContext({ age: '', knownAllergies: '', currentMedications: '', relevantHistory: '' });
-                  setIsContextModalOpen(false);
-                }}
-                className="px-4 py-2 text-sm text-gray-500 underline"
-              >
-                Clear
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Emergency Modal */}
       {isEmergencyModalOpen && (
-        <div className="absolute inset-0 bg-black/60 flex items-center justify-center z-50 backdrop-blur-sm">
-          <div className="bg-white w-[85%] p-6 rounded-2xl text-center shadow-2xl">
-            <h2 className="text-[#D9534F] text-xl font-extrabold mb-2">Immediate Help</h2>
-            <p className="text-gray-600 text-sm mb-5">
-              If you&apos;re experiencing life-threatening symptoms — trouble breathing, chest pain,
-              thoughts of self-harm, or a fever over 103°F — please contact help right now.
-            </p>
+        <div className="absolute inset-0 bg-black/60 flex items-center justify-center z-50 backdrop-blur-sm p-6">
+          <div className="bg-white w-full rounded-2xl p-6 text-center shadow-2xl">
+            <h2 className="text-[#D9534F] text-xl font-bold mb-4">Immediate Help</h2>
             <div className="space-y-3">
-              <a href="tel:911" className="block w-full bg-[#D9534F] hover:bg-red-700 text-white py-3 rounded-xl font-bold transition-colors">
+              <a
+                href="tel:911"
+                className="block w-full bg-[#D9534F] text-white py-3 rounded-xl font-bold"
+              >
                 🚨 Call 911
               </a>
-              <a href="tel:9199628100" className="block w-full bg-[#2F4F4F] hover:bg-gray-800 text-white py-3 rounded-xl font-bold transition-colors">
-                🚓 Campus Police (UNC: 919-962-8100)
+              <a
+                href="tel:9199628100"
+                className="block w-full bg-[#2F4F4F] text-white py-3 rounded-xl font-bold"
+              >
+                🚓 UNC Police (919-962-8100)
               </a>
-              <a href="tel:988" className="block w-full bg-[#4682B4] hover:bg-blue-700 text-white py-3 rounded-xl font-bold transition-colors">
-                💬 988 Crisis & Suicide Lifeline
+              <a
+                href="tel:988"
+                className="block w-full bg-[#4682B4] text-white py-3 rounded-xl font-bold"
+              >
+                💬 988 Crisis Line
               </a>
             </div>
             <button
               onClick={() => setIsEmergencyModalOpen(false)}
-              className="mt-5 text-sm text-gray-500 font-medium underline hover:text-gray-700"
+              className="mt-4 text-sm text-gray-500 underline"
             >
               Close
             </button>

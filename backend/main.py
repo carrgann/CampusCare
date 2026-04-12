@@ -9,6 +9,14 @@ CampusCare FastAPI backend — fully wired pipeline:
   5. LLaVA image triage (when image is uploaded)
   6. Doctor visit question scripting
 
+v2 changes:
+  - ChatRequest now accepts a structured HealthProfile instead of a flat
+    session_context string.
+  - serialize_profile_for_prompt() converts the profile vault data into a
+    lean, prompt-injectable string.
+  - FULL_SYSTEM_PROMPT (SYSTEM_PROMPT + CLINICAL_REASONING_ENGINE) is used
+    for all text turns so the LLM reasons from raw lifestyle data correctly.
+
 Run:
     uvicorn main:app --reload
 
@@ -32,15 +40,14 @@ from fastapi import FastAPI, HTTPException, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from PIL import Image
-from pydantic import BaseModel
-
 
 from prompt import (
-    SYSTEM_PROMPT,
+    FULL_SYSTEM_PROMPT,
     QUESTION_SCRIPTING_PROMPT,
     build_llava_prompt,
     build_rag_prompt,
 )
+from schemas import ChatRequest, TriageResponse, HealthProfile, serialize_profile_for_prompt
 from ingest import get_retriever
 
 # ─────────────────────────────────────────────
@@ -50,7 +57,7 @@ from ingest import get_retriever
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("campuscare")
 
-app = FastAPI(title="CampusCare Triage Backend", version="1.0.0")
+app = FastAPI(title="CampusCare Triage Backend", version="2.0.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -75,24 +82,6 @@ except Exception as e:
 
 TEXT_MODEL = "gemma4:e2b"
 VISION_MODEL = "llava"
-
-# ─────────────────────────────────────────────
-# REQUEST / RESPONSE MODELS
-# ─────────────────────────────────────────────
-
-class ChatRequest(BaseModel):
-    user_input: str
-    conversation_history: list[dict] = []
-    session_context: str = ""
-
-
-class TriageResponse(BaseModel):
-    status: str
-    message: str
-    triage_level: int
-    show_emergency_modal: bool
-    question_script: list[str] | None = None
-
 
 # ─────────────────────────────────────────────
 # PHI SCRUBBING
@@ -126,39 +115,28 @@ def scrub_phi(text: str) -> str:
     return ner_scrubber(rule_based_scrubber(text))
 
 
-
-
-
 # ─────────────────────────────────────────────
 # TRIAGE LEVEL PARSER
-# FIX: Now looks for the explicit "TRIAGE: Level X" prefix the system prompt
-# requires, instead of scanning the full response body for loose keywords
-# like "emergency" (which appears in the system prompt itself and causes
-# false positives on every single response).
+# Looks for the explicit "TRIAGE: Level X" prefix the system prompt requires.
+# Falls back to keyword scanning only if the LLM ignores the format instruction.
 # ─────────────────────────────────────────────
 
 def parse_triage_level(bot_reply: str) -> tuple[int, str]:
     """
     Extracts the triage level from the bot's response.
     Returns (triage_level: int, status: str).
-
-    Expected format from LLM: first line = "TRIAGE: Level X"
-    Falls back to keyword scanning if the prefix is missing.
     """
-    # If the bot is still gathering info, return level 0 (no badge shown)
     if bot_reply.strip().upper().startswith("GATHERING:"):
         return 0, "GATHERING"
-    # Primary: look for the structured prefix
+
     prefix_match = re.search(r'TRIAGE:\s*Level\s*([1-4])', bot_reply, re.IGNORECASE)
     if prefix_match:
         level = int(prefix_match.group(1))
         status_map = {1: "ROUTINE", 2: "MENTAL_HEALTH", 3: "URGENT", 4: "EMERGENCY"}
         return level, status_map[level]
 
-    # Fallback: keyword scan (less reliable — only used if LLM ignores format instruction)
+    # Fallback keyword scan — less reliable, used only if LLM ignores format
     lower = bot_reply.lower()
-
-    # Check for level numbers explicitly mentioned
     if "level 4" in lower:
         return 4, "EMERGENCY"
     if "level 3" in lower:
@@ -167,17 +145,12 @@ def parse_triage_level(bot_reply: str) -> tuple[int, str]:
         return 2, "MENTAL_HEALTH"
     if "level 1" in lower:
         return 1, "ROUTINE"
-
-    # FIX: Only check for "urgent care" keyword, NOT bare "emergency" —
-    # the word "emergency" appears in the system prompt and bot explanations
-    # constantly, causing every response to be mis-classified as Level 4.
     if "urgent care" in lower and "not an emergency" not in lower:
         return 3, "URGENT"
     if "counseling" in lower or "caps" in lower or "mental health" in lower:
         return 2, "MENTAL_HEALTH"
 
-    # Default to Level 1 for unclassified mild responses
-    logger.warning(f"Could not parse triage level from response — defaulting to Level 1")
+    logger.warning("Could not parse triage level from response — defaulting to Level 1")
     return 1, "ROUTINE"
 
 
@@ -218,28 +191,35 @@ async def chat_stream_generator(request: ChatRequest):
         safe_input = scrub_phi(request.user_input)
         logger.info(f"Input after scrubbing: {safe_input[:100]}...")
 
-        # 2. Run RAG retrieval in background thread immediately
+        # 2. Serialize health profile to prompt-injectable string
+        session_context = ""
+        if request.health_profile:
+            session_context = serialize_profile_for_prompt(request.health_profile)
+            logger.info(f"Health profile context: {session_context[:120]}...")
+
+        # 3. Run RAG retrieval concurrently
         loop = asyncio.get_event_loop()
         rag_future = loop.run_in_executor(None, retrieve, safe_input)
-
-        # 3. Wait for RAG (runs concurrently with any other setup)
         retrieved_chunks = await rag_future
         if not retrieved_chunks:
             logger.warning("No RAG chunks retrieved — responding without grounding.")
 
-        # 4. Build augmented prompt with RAG results
+        # 4. Build augmented prompt with RAG results and health profile
         augmented_prompt = build_rag_prompt(
             user_query=safe_input,
             retrieved_chunks=retrieved_chunks,
-            session_context=request.session_context,
+            session_context=session_context,
         )
 
-        # 5. Build full message list
-        messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+        # 5. Build full message list using FULL_SYSTEM_PROMPT
+        messages = [{"role": "system", "content": FULL_SYSTEM_PROMPT}]
         messages.extend(request.conversation_history)
         messages.append({"role": "user", "content": augmented_prompt})
 
         # 6. Stream Ollama generation
+        # Buffer the first line to detect and silently discard the GATHERING:/TRIAGE:
+        # prefix before it reaches the client. Once the prefix line is resolved,
+        # stream remaining tokens normally.
         bot_reply = ""
         try:
             response = ollama.chat(
@@ -248,11 +228,47 @@ async def chat_stream_generator(request: ChatRequest):
                 options={"temperature": 0.3},
                 stream=True,
             )
+
+            prefix_resolved = False   # True once we've handled the first line
+            stream_buffer = ""        # accumulates tokens until first newline
+
             for chunk in response:
                 token = chunk.get("message", {}).get("content", "")
-                if token:
-                    bot_reply += token
+                if not token:
+                    continue
+                bot_reply += token
+
+                if prefix_resolved:
                     yield (json.dumps({"type": "chunk", "content": token}) + "\n").encode("utf-8")
+                else:
+                    stream_buffer += token
+                    newline_pos = stream_buffer.find('\n')
+                    if newline_pos != -1:
+                        first_line = stream_buffer[:newline_pos]
+                        is_prefix = bool(re.match(
+                            r'^\s*(GATHERING:|TRIAGE:\s*Level\s*[1-4])\s*$',
+                            first_line, re.IGNORECASE
+                        ))
+                        prefix_resolved = True
+                        remainder = stream_buffer[newline_pos + 1:]
+                        if not is_prefix:
+                            # No recognised prefix — send everything buffered so far
+                            yield (json.dumps({"type": "chunk", "content": stream_buffer}) + "\n").encode("utf-8")
+                        elif remainder:
+                            # Prefix discarded; stream only what followed it
+                            yield (json.dumps({"type": "chunk", "content": remainder}) + "\n").encode("utf-8")
+                        stream_buffer = ""
+
+            # Response ended without ever finding a newline (prefix and message on
+            # the same line, e.g. "GATHERING: How long have you had this?")
+            if not prefix_resolved and stream_buffer:
+                cleaned = re.sub(
+                    r'^\s*(GATHERING:|TRIAGE:\s*Level\s*[1-4])\s*',
+                    '', stream_buffer, flags=re.IGNORECASE
+                )
+                if cleaned:
+                    yield (json.dumps({"type": "chunk", "content": cleaned}) + "\n").encode("utf-8")
+
         except Exception as e:
             logger.error(f"Ollama generation failed: {e}")
             yield (json.dumps({"type": "error", "message": "AI model unavailable. Please try again."}) + "\n").encode("utf-8")
@@ -263,7 +279,7 @@ async def chat_stream_generator(request: ChatRequest):
         # 7. Parse triage level
         triage_level, status = parse_triage_level(bot_reply)
 
-        # 8. Strip prefix for display
+        # 8. Strip triage prefix for display
         display_message = re.sub(
             r'^(TRIAGE:\s*Level\s*[1-4]|GATHERING:)\s*\n?',
             '',
@@ -299,7 +315,7 @@ async def chat_stream_generator(request: ChatRequest):
             }) + "\n").encode("utf-8")
             return
 
-        # 11. Generate question script if needed
+        # 11. Generate question script if enough conversation depth
         question_script = None
         if triage_level in (2, 3) and len(request.conversation_history) >= 4:
             question_script = generate_question_script(request.conversation_history)
@@ -319,6 +335,7 @@ async def chat_stream_generator(request: ChatRequest):
     except Exception as e:
         logger.error(f"Stream error: {e}")
         yield (json.dumps({"type": "error", "message": f"Unexpected error: {str(e)}"}) + "\n").encode("utf-8")
+
 
 @app.post("/api/chat")
 async def chat(request: ChatRequest):
@@ -353,7 +370,6 @@ async def triage_image(
         raise HTTPException(status_code=400, detail=f"Could not process image: {e}")
 
     safe_description = scrub_phi(symptom_description) if symptom_description else ""
-
     vision_prompt = build_llava_prompt(safe_description, session_context)
 
     try:

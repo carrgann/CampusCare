@@ -20,38 +20,24 @@ import chromadb
 from chromadb.config import Settings
 from pathlib import Path
 
-# LangChain document loaders and splitter
 from langchain_community.document_loaders import TextLoader, PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-
-# Local embedding model — runs entirely offline, no API key needed
-# all-MiniLM-L6-v2 is fast, small, and accurate enough for medical text retrieval
 from sentence_transformers import SentenceTransformer
 
 # ─────────────────────────────────────────────
 # CONFIGURATION
 # ─────────────────────────────────────────────
 
-# Directory where your source health documents live
 DOCS_DIR = Path("./health_resources")
-
-# Where ChromaDB stores its local database files
 CHROMA_DB_DIR = Path("./chroma_db")
-
-# ChromaDB collection name
 COLLECTION_NAME = "campuscare_health_knowledge"
-
-# Embedding model — runs locally, no external calls
 EMBEDDING_MODEL = "all-MiniLM-L6-v2"
 
-# Chunking parameters
-# Smaller chunks = more precise retrieval; larger = more context per chunk
-CHUNK_SIZE = 600        # characters per chunk
-CHUNK_OVERLAP = 100     # overlap between chunks to preserve context across splits
+CHUNK_SIZE = 600
+CHUNK_OVERLAP = 100
 
 # ─────────────────────────────────────────────
 # EMBEDDING WRAPPER
-# ChromaDB expects an embedding function object
 # ─────────────────────────────────────────────
 
 class LocalEmbeddingFunction:
@@ -108,14 +94,11 @@ def load_documents(docs_dir: Path) -> list:
         try:
             if file_path.suffix == ".pdf":
                 loader = PyPDFLoader(str(file_path))
-            elif file_path.suffix == ".md":
-                loader = TextLoader(str(file_path), encoding="utf-8")
             else:
                 loader = TextLoader(str(file_path), encoding="utf-8")
 
             docs = loader.load()
 
-            # Tag each document with its source file for traceability
             for doc in docs:
                 doc.metadata["source_file"] = file_path.name
                 doc.metadata["source_type"] = file_path.suffix.lstrip(".")
@@ -136,15 +119,12 @@ def load_documents(docs_dir: Path) -> list:
 def chunk_documents(documents: list) -> list:
     """
     Splits documents into smaller, overlapping chunks for retrieval.
-    RecursiveCharacterTextSplitter tries to split on paragraph/sentence
-    boundaries before falling back to character-level splitting.
     """
     splitter = RecursiveCharacterTextSplitter(
         chunk_size=CHUNK_SIZE,
         chunk_overlap=CHUNK_OVERLAP,
-        separators=["\n\n", "\n", ". ", " ", ""],  # prefer natural boundaries
+        separators=["\n\n", "\n", ". ", " ", ""],
     )
-
     chunks = splitter.split_documents(documents)
     print(f"Split into {len(chunks)} chunks (size={CHUNK_SIZE}, overlap={CHUNK_OVERLAP})")
     return chunks
@@ -159,17 +139,15 @@ def ingest_to_chroma(chunks: list, embedding_fn: LocalEmbeddingFunction) -> chro
     Embeds chunks and upserts them into ChromaDB.
     Uses content hashing as IDs so re-running ingest doesn't create duplicates.
     """
-    # Persistent client stores the DB to disk
     client = chromadb.PersistentClient(
         path=str(CHROMA_DB_DIR),
-        settings=Settings(anonymized_telemetry=False),  # no telemetry for health data
+        settings=Settings(anonymized_telemetry=False),
     )
 
-    # Get or create the collection with our local embedding function
     collection = client.get_or_create_collection(
         name=COLLECTION_NAME,
         embedding_function=embedding_fn,
-        metadata={"hnsw:space": "cosine"},  # cosine similarity for semantic search
+        metadata={"hnsw:space": "cosine"},
     )
 
     texts = []
@@ -181,9 +159,7 @@ def ingest_to_chroma(chunks: list, embedding_fn: LocalEmbeddingFunction) -> chro
         if not text:
             continue
 
-        # Stable ID based on content hash — prevents duplicate ingestion
         chunk_id = hashlib.md5(text.encode()).hexdigest()
-
         texts.append(text)
         metadatas.append({
             "source_file": chunk.metadata.get("source_file", "unknown"),
@@ -196,21 +172,16 @@ def ingest_to_chroma(chunks: list, embedding_fn: LocalEmbeddingFunction) -> chro
         print("[WARNING] No text content to ingest.")
         return collection
 
-    # Upsert in batches of 100 to avoid memory issues with large corpora
     batch_size = 100
     total_upserted = 0
 
     for i in range(0, len(texts), batch_size):
-        batch_texts = texts[i:i + batch_size]
-        batch_meta = metadatas[i:i + batch_size]
-        batch_ids = ids[i:i + batch_size]
-
         collection.upsert(
-            documents=batch_texts,
-            metadatas=batch_meta,
-            ids=batch_ids,
+            documents=texts[i:i + batch_size],
+            metadatas=metadatas[i:i + batch_size],
+            ids=ids[i:i + batch_size],
         )
-        total_upserted += len(batch_texts)
+        total_upserted += len(texts[i:i + batch_size])
         print(f"  Upserted {total_upserted}/{len(texts)} chunks...")
 
     print(f"\nIngestion complete. Collection '{COLLECTION_NAME}' now has {collection.count()} total chunks.")
@@ -219,8 +190,7 @@ def ingest_to_chroma(chunks: list, embedding_fn: LocalEmbeddingFunction) -> chro
 
 # ─────────────────────────────────────────────
 # RETRIEVAL HELPER
-# Used by main.py at query time — not part of ingest, but lives here
-# for easy import so ChromaDB setup is centralized
+# Used by main.py at query time.
 # ─────────────────────────────────────────────
 
 def get_retriever(n_results: int = 4) -> callable:
@@ -246,10 +216,6 @@ def get_retriever(n_results: int = 4) -> callable:
     )
 
     def retrieve(query: str) -> list[str]:
-        """
-        Queries ChromaDB for the most relevant chunks.
-        Returns a list of text strings ready to inject into a prompt.
-        """
         if collection.count() == 0:
             print("[WARNING] ChromaDB collection is empty. Run ingest.py first.")
             return []
@@ -266,7 +232,6 @@ def get_retriever(n_results: int = 4) -> callable:
             results["metadatas"][0],
             results["distances"][0],
         ):
-            # Filter out very low-relevance results (cosine distance > 0.6)
             if dist < 0.6:
                 source = meta.get("source_file", "unknown source")
                 chunks.append(f"[Source: {source}]\n{doc}")

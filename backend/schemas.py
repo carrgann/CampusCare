@@ -51,6 +51,7 @@ class ClinicalHistory(BaseModel):
 
     recent_vaccines: list[str] = []
     custom_vaccines: list[str] = []          # user-typed additions
+    vaccine_dates: dict[str, str] = {}       # vaccine name → date received (e.g. "Oct 2024")
 
 
 class FamilyHistory(BaseModel):
@@ -68,11 +69,37 @@ class FamilyHistory(BaseModel):
     custom: list[str] = []
 
 
+class SubstanceUse(BaseModel):
+    alcohol_frequency: Optional[Literal["never", "rarely", "monthly", "weekly", "daily"]] = None
+    alcohol_amount: Optional[str] = None
+    alcohol_last_use: Optional[str] = None
+    marijuana_frequency: Optional[Literal["never", "rarely", "monthly", "weekly", "daily"]] = None
+    marijuana_last_use: Optional[str] = None
+    tobacco_frequency: Optional[Literal["never", "rarely", "monthly", "weekly", "daily"]] = None
+    tobacco_last_use: Optional[str] = None
+    other_substances: list[str] = []
+    custom_substances: list[str] = []
+
+
+class SexualHealth(BaseModel):
+    sexually_active: Optional[Literal["yes", "no", "prefer_not_to_say"]] = None
+    last_sti_test: Optional[str] = None
+    contraception: list[str] = []
+    custom_contraception: list[str] = []
+    sti_history: list[str] = []
+    custom_sti_history: list[str] = []
+    sexuality: list[str] = []
+    sexuality_custom: Optional[str] = None   # filled when 'Other / not listed' is selected
+    on_prep: Optional[bool] = None
+
+
 class HealthProfile(BaseModel):
     vitals: Vitals = Field(default_factory=Vitals)
     campus_load: CampusLoad = Field(default_factory=CampusLoad)
     clinical_history: ClinicalHistory = Field(default_factory=ClinicalHistory)
     family_history: FamilyHistory = Field(default_factory=FamilyHistory)
+    substance_use: SubstanceUse = Field(default_factory=SubstanceUse)
+    sexual_health: SexualHealth = Field(default_factory=SexualHealth)
 
 
 # ─────────────────────────────────────────────
@@ -143,7 +170,11 @@ def serialize_profile_for_prompt(profile: HealthProfile) -> str:
 
     all_vaccines = [x for x in (h.recent_vaccines + h.custom_vaccines) if x]
     if all_vaccines:
-        parts.append(f"Vaccines: {', '.join(all_vaccines)}")
+        vaccine_parts = []
+        for v in all_vaccines:
+            date = h.vaccine_dates.get(v)
+            vaccine_parts.append(f"{v} ({date})" if date else v)
+        parts.append(f"Vaccines: {', '.join(vaccine_parts)}")
 
     # Family history — preset boolean flags + custom free entries
     fam_preset = [
@@ -155,5 +186,66 @@ def serialize_profile_for_prompt(profile: HealthProfile) -> str:
     all_fam = [x for x in (fam_preset + profile.family_history.custom) if x]
     if all_fam:
         parts.append(f"Family Hx: {', '.join(all_fam)}")
+
+    # Substance use
+    s = profile.substance_use
+    if s:
+        sub_parts: list[str] = []
+        if s.alcohol_frequency == "never":
+            sub_parts.append("Alcohol: never")
+        elif s.alcohol_frequency:
+            alc = f"Alcohol: {s.alcohol_frequency}"
+            if s.alcohol_amount:
+                alc += f" ({s.alcohol_amount}/occasion)"
+            if s.alcohol_last_use:
+                alc += f", last: {s.alcohol_last_use}"
+            sub_parts.append(alc)
+        if s.marijuana_frequency == "never":
+            sub_parts.append("Marijuana: never")
+        elif s.marijuana_frequency:
+            mj = f"Marijuana: {s.marijuana_frequency}"
+            if s.marijuana_last_use:
+                mj += f", last: {s.marijuana_last_use}"
+            sub_parts.append(mj)
+        if s.tobacco_frequency == "never":
+            sub_parts.append("Tobacco/vaping: never")
+        elif s.tobacco_frequency:
+            tb = f"Tobacco/vaping: {s.tobacco_frequency}"
+            if s.tobacco_last_use:
+                tb += f", last: {s.tobacco_last_use}"
+            sub_parts.append(tb)
+        all_other_sub = [x for x in (s.other_substances + s.custom_substances) if x]
+        if all_other_sub:
+            sub_parts.append(f"Other: {', '.join(all_other_sub)}")
+        if sub_parts:
+            parts.append(f"Substance use — {'; '.join(sub_parts)}")
+
+    # Sexual health
+    sh = profile.sexual_health
+    if sh:
+        sx_parts: list[str] = []
+        if sh.sexually_active == "yes":
+            sx_parts.append("Sexually active")
+        elif sh.sexually_active == "no":
+            sx_parts.append("Not sexually active")
+        if sh.last_sti_test:
+            sx_parts.append(f"Last STI test: {sh.last_sti_test}")
+        all_contraception = [x for x in (sh.contraception + sh.custom_contraception) if x]
+        if all_contraception:
+            sx_parts.append(f"Contraception: {', '.join(all_contraception)}")
+        all_sti_hx = [x for x in (sh.sti_history + sh.custom_sti_history) if x]
+        if all_sti_hx:
+            sx_parts.append(f"STI history: {', '.join(all_sti_hx)}")
+        sexuality_display = [
+            (sh.sexuality_custom if (entry == "Other / not listed" and sh.sexuality_custom) else entry)
+            for entry in sh.sexuality
+            if entry
+        ]
+        if sexuality_display:
+            sx_parts.append(f"Sexuality: {', '.join(sexuality_display)}")
+        if sh.on_prep:
+            sx_parts.append("On PrEP")
+        if sx_parts:
+            parts.append(f"Sexual health — {'; '.join(sx_parts)}")
 
     return " | ".join(parts) if parts else ""

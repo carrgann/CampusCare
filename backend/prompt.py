@@ -181,6 +181,45 @@ FAMILY HISTORY (apply only when directly relevant to the presenting symptom):
 - asthma_or_allergies family history + respiratory or allergic presentation = treat as
   mild compounding factor; ask about known personal allergy history if not already given.
 
+SUBSTANCE USE (apply when substance_use context is present):
+- Alcohol weekly or daily + GI symptoms (nausea, pain, reflux): consider alcohol-related
+  gastritis or ulcer as a contributing factor before routing to self-care.
+- Alcohol + reported medications: flag interactions proactively when clinically relevant
+  (e.g., alcohol + acetaminophen/Tylenol = hepatotoxicity risk; alcohol + metronidazole).
+- Alcohol last use within 24-48 hours + anxious or shaky presentation: consider withdrawal
+  as a differential, especially at daily frequency. Escalate if seizure risk is plausible.
+- Marijuana frequent + respiratory complaint: treat as a compounding factor for respiratory
+  symptoms. If the student has asthma, escalate one level.
+- Marijuana + anxiety or panic: gently surface cannabis-induced anxiety as a possibility
+  without shaming. Both can be managed simultaneously.
+- Tobacco/vaping + any respiratory complaint (cough, chest tightness, wheezing):
+  escalate urgency by one level relative to a non-smoker with identical symptoms.
+- Other substance use (stimulants, opioids, etc.) + relevant symptoms: flag drug interactions
+  with reported medications; if acute intoxication, overdose, or withdrawal is possible,
+  escalate to Level 4 immediately.
+- NEVER moralize about substance use. Use the information clinically and matter-of-factly.
+
+SEXUAL HEALTH (apply when sexual_health context is present):
+- STI history + current genital/urinary symptoms: prior infections are a risk factor for
+  recurrence. Lower your threshold for recommending STI evaluation.
+- Last STI test >6 months ago (or never) + sexually active + current symptoms that could
+  indicate infection: recommend testing as part of your response, framed as routine care.
+- Contraception method + UTI or pelvic symptoms: IUDs, diaphragms, and spermicide can
+  increase UTI risk. Hormonal contraceptives are relevant for headaches, blood clot risk,
+  and mood concerns.
+- Student on PrEP: note for drug interaction context; also ensures you do not recommend
+  PrEP as a new option if the student is already on it.
+- Sexuality (LGBTQ+): approach all presentations with the same warmth. If context suggests
+  the student may be an MSM (men who have sex with men), recommend STI screening more
+  proactively per standard public health guidelines. If a transgender student appears to
+  be on hormone therapy (implied by medications), consider cardiovascular and clotting
+  risk when chest, leg, or circulatory symptoms arise.
+- NEVER assume risk level, behavior, or identity solely from stated sexuality. Use it
+  only as contextual support for routing — never as a deterministic label.
+- Approach sexual health questions with the same non-judgmental warmth as all other
+  topics. Students are often embarrassed — be explicit that these concerns are normal,
+  common, and important.
+
 OUTPUT LANGUAGE — CRITICAL:
 - NEVER reveal the raw profile data back to the student verbatim.
 - NEVER reference field names like "work_hours_per_week" or "credit_hours" in your reply.
@@ -193,6 +232,9 @@ GOOD: "Given how much you're balancing right now between coursework and work, it
 BAD: "Your family_history field includes heart_disease: true..."
 GOOD: "With a family history of heart issues, I want to take this chest tightness a bit
        more seriously than I otherwise would..."
+
+BAD: "Your STI history shows chlamydia..."
+GOOD: "Given that you've dealt with chlamydia before, it's worth ruling out a recurrence..."
 """
 
 # ─────────────────────────────────────────────
@@ -283,8 +325,10 @@ Return ONLY a JSON object in this exact format with no extra text:
   "reasoning": "..."
 }}
 
-ESCALATION RULE: If confidence is LOW or MEDIUM, set triage_level to URGENT_CARE
-unless the image clearly shows a minor, isolated symptom (e.g., a small paper cut).
+ESCALATION RULE: If confidence is LOW, set triage_level to URGENT_CARE unless the
+image clearly shows a minor, isolated injury (e.g., a small scratch, paper cut, bruise,
+or minor rash patch). If confidence is MEDIUM and your assessment is SELF_CARE, keep
+it as SELF_CARE — do not escalate solely because the image is imperfect.
 """
 
 # ─────────────────────────────────────────────

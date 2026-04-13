@@ -7,6 +7,8 @@ import HealthProfileSidebar, {
   DEFAULT_HEALTH_PROFILE,
   serializeProfileForPrompt,
 } from './components/HealthProfile';
+import DemoPersonaSelector from './components/DemoPersonaSelector';
+import type { DemoPersona } from './lib/demoPersonas';
 
 // ─────────────────────────────────────────────
 // TYPES
@@ -65,6 +67,13 @@ export default function Home() {
   const [pendingImage, setPendingImage] = useState<File | null>(null);
 
   const [profile, setProfile] = useState<HealthProfile>(DEFAULT_HEALTH_PROFILE);
+  const [isDemoOpen, setIsDemoOpen] = useState(false);
+
+  const handleDemoSelect = (persona: DemoPersona) => {
+    setProfile(persona.profile);
+    setIsDemoOpen(false);
+    setIsProfileOpen(true);
+  };
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -97,7 +106,15 @@ export default function Home() {
     !!profile.clinical_history.current_medications.trim() ||
     Object.entries(profile.family_history)
       .some(([key, val]) => key !== 'custom' && val === true) ||
-    profile.family_history.custom.length > 0;
+    profile.family_history.custom.length > 0 ||
+    !!profile.substance_use.alcohol_frequency ||
+    !!profile.substance_use.marijuana_frequency ||
+    !!profile.substance_use.tobacco_frequency ||
+    profile.substance_use.other_substances.length > 0 ||
+    !!profile.sexual_health.sexually_active ||
+    profile.sexual_health.sexuality.length > 0 ||
+    profile.sexual_health.sti_history.length > 0 ||
+    !!profile.sexual_health.last_sti_test;
 
   // ─────────────────────────────────────────────
   // TEXT CHAT SUBMIT
@@ -152,7 +169,6 @@ export default function Home() {
                 : null,
               living_situation: profile.campus_load.living_situation || null,
             },
-            // FIX: conditions, allergies, vaccines are now already string[] — no more .split(',')
             clinical_history: {
               chronic_conditions: profile.clinical_history.chronic_conditions,
               custom_conditions: profile.clinical_history.custom_conditions,
@@ -161,8 +177,8 @@ export default function Home() {
               custom_allergies: profile.clinical_history.custom_allergies,
               recent_vaccines: profile.clinical_history.recent_vaccines,
               custom_vaccines: profile.clinical_history.custom_vaccines,
+              vaccine_dates: profile.clinical_history.vaccine_dates,
             },
-            // FIX: family_history now includes the custom string[] field
             family_history: {
               heart_disease: profile.family_history.heart_disease,
               diabetes: profile.family_history.diabetes,
@@ -173,6 +189,28 @@ export default function Home() {
               autoimmune: profile.family_history.autoimmune,
               asthma_or_allergies: profile.family_history.asthma_or_allergies,
               custom: profile.family_history.custom,
+            },
+            substance_use: {
+              alcohol_frequency: profile.substance_use.alcohol_frequency || null,
+              alcohol_amount: profile.substance_use.alcohol_amount.trim() || null,
+              alcohol_last_use: profile.substance_use.alcohol_last_use.trim() || null,
+              marijuana_frequency: profile.substance_use.marijuana_frequency || null,
+              marijuana_last_use: profile.substance_use.marijuana_last_use.trim() || null,
+              tobacco_frequency: profile.substance_use.tobacco_frequency || null,
+              tobacco_last_use: profile.substance_use.tobacco_last_use.trim() || null,
+              other_substances: profile.substance_use.other_substances,
+              custom_substances: profile.substance_use.custom_substances,
+            },
+            sexual_health: {
+              sexually_active: profile.sexual_health.sexually_active || null,
+              last_sti_test: profile.sexual_health.last_sti_test.trim() || null,
+              contraception: profile.sexual_health.contraception,
+              custom_contraception: profile.sexual_health.custom_contraception,
+              sti_history: profile.sexual_health.sti_history,
+              custom_sti_history: profile.sexual_health.custom_sti_history,
+              sexuality: profile.sexual_health.sexuality,
+              sexuality_custom: profile.sexual_health.sexuality_custom.trim() || null,
+              on_prep: profile.sexual_health.on_prep,
             },
           },
         }),
@@ -339,30 +377,49 @@ export default function Home() {
         onClose={() => setIsProfileOpen(false)}
       />
 
+      <DemoPersonaSelector
+        isOpen={isDemoOpen}
+        onClose={() => setIsDemoOpen(false)}
+        onSelect={handleDemoSelect}
+        onSelectQuestion={(q) => setInput(q)}
+      />
+
       {/* Header */}
-      <header className="flex justify-between items-center p-4 bg-[#8FBC8F] text-white shadow-md z-10">
-        <div className="flex items-center gap-2">
-          <div>
-            <h1 className="font-semibold text-lg">CampusCare</h1>
-            <p className="text-xs opacity-80">UNC Student Health Guide</p>
+      <header className="flex justify-between items-center px-4 py-3 bg-[#8FBC8F] text-white shadow-md z-10">
+        <div>
+          <h1 className="font-semibold text-lg leading-tight">CampusCare</h1>
+          <p className="text-xs opacity-80">UNC Student Health Guide</p>
+        </div>
+        <div className="flex items-center gap-3">
+          {/* Utility buttons */}
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={() => setIsProfileOpen(true)}
+              className={`whitespace-nowrap px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+                hasProfileData
+                  ? 'bg-white text-[#5D8AA8] border-white'
+                  : 'bg-white/20 border-white/50 text-white hover:bg-white/30'
+              }`}
+            >
+              {hasProfileData ? '✓ My Health' : '+ My Health'}
+            </button>
+            <button
+              onClick={() => setIsDemoOpen(true)}
+              className="whitespace-nowrap px-3 py-1.5 rounded-full text-xs font-medium bg-amber-400/90 text-amber-900 hover:bg-amber-400"
+            >
+              Demo
+            </button>
           </div>
+          {/* Divider */}
+          <div className="w-px h-6 bg-white/40" />
+          {/* Emergency */}
           <button
-            onClick={() => setIsProfileOpen(true)}
-            className={`ml-2 px-2 py-1 rounded-full text-xs font-medium border transition-colors ${
-              hasProfileData
-                ? 'bg-white text-[#5D8AA8] border-white'
-                : 'bg-transparent border-white/60 text-white'
-            }`}
+            onClick={() => setIsEmergencyModalOpen(true)}
+            className="whitespace-nowrap bg-white text-[#D9534F] border-2 border-[#D9534F] px-3 py-1.5 rounded-full text-xs font-bold"
           >
-            {hasProfileData ? '✓ My Health' : '+ My Health'}
+            EMERGENCY
           </button>
         </div>
-        <button
-          onClick={() => setIsEmergencyModalOpen(true)}
-          className="bg-white text-[#D9534F] border-2 border-[#D9534F] px-3 py-1 rounded-full text-sm font-bold"
-        >
-          EMERGENCY
-        </button>
       </header>
 
       {/* Chat Area */}

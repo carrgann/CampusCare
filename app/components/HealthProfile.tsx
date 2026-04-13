@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef } from 'react';
+import React, { useState } from 'react';
 
 // ─────────────────────────────────────────────
 // TYPES
@@ -15,13 +15,13 @@ export type FamilyHistory = {
   mental_illness: boolean;
   autoimmune: boolean;
   asthma_or_allergies: boolean;
-  custom: string[]; // user-added entries
+  custom: string[];
 };
 
 export type Vitals = {
   age: string;
   sex: 'male' | 'female' | 'other' | '';
-  sex_custom: string; // filled when sex === 'other'
+  sex_custom: string;
   height_in: string;
   weight_lbs: string;
 };
@@ -37,11 +37,38 @@ export type CampusLoad = {
 export type ClinicalHistory = {
   chronic_conditions: string[];
   custom_conditions: string[];
-  current_medications: string; // free-text, label prompts dosage
+  current_medications: string;
   allergies: string[];
   custom_allergies: string[];
   recent_vaccines: string[];
   custom_vaccines: string[];
+  vaccine_dates: Record<string, string>; // vaccine name → date received
+};
+
+export type SubstanceFrequency = 'never' | 'rarely' | 'monthly' | 'weekly' | 'daily' | '';
+
+export type SubstanceUse = {
+  alcohol_frequency: SubstanceFrequency;
+  alcohol_amount: string;     // e.g. "2–3 drinks"
+  alcohol_last_use: string;   // e.g. "last weekend"
+  marijuana_frequency: SubstanceFrequency;
+  marijuana_last_use: string;
+  tobacco_frequency: SubstanceFrequency;
+  tobacco_last_use: string;
+  other_substances: string[];
+  custom_substances: string[];
+};
+
+export type SexualHealth = {
+  sexually_active: 'yes' | 'no' | 'prefer_not_to_say' | '';
+  last_sti_test: string;
+  contraception: string[];
+  custom_contraception: string[];
+  sti_history: string[];
+  custom_sti_history: string[];
+  sexuality: string[];
+  sexuality_custom: string;   // filled when 'Other / not listed' is selected
+  on_prep: boolean | null;
 };
 
 export type HealthProfile = {
@@ -49,6 +76,8 @@ export type HealthProfile = {
   campus_load: CampusLoad;
   clinical_history: ClinicalHistory;
   family_history: FamilyHistory;
+  substance_use: SubstanceUse;
+  sexual_health: SexualHealth;
 };
 
 export const DEFAULT_HEALTH_PROFILE: HealthProfile = {
@@ -68,6 +97,7 @@ export const DEFAULT_HEALTH_PROFILE: HealthProfile = {
     custom_allergies: [],
     recent_vaccines: [],
     custom_vaccines: [],
+    vaccine_dates: {},
   },
   family_history: {
     heart_disease: false,
@@ -79,6 +109,28 @@ export const DEFAULT_HEALTH_PROFILE: HealthProfile = {
     autoimmune: false,
     asthma_or_allergies: false,
     custom: [],
+  },
+  substance_use: {
+    alcohol_frequency: '',
+    alcohol_amount: '',
+    alcohol_last_use: '',
+    marijuana_frequency: '',
+    marijuana_last_use: '',
+    tobacco_frequency: '',
+    tobacco_last_use: '',
+    other_substances: [],
+    custom_substances: [],
+  },
+  sexual_health: {
+    sexually_active: '',
+    last_sti_test: '',
+    contraception: [],
+    custom_contraception: [],
+    sti_history: [],
+    custom_sti_history: [],
+    sexuality: [],
+    sexuality_custom: '',
+    on_prep: null,
   },
 };
 
@@ -107,6 +159,30 @@ const VACCINE_SUGGESTIONS = [
   'Pneumococcal', 'Hepatitis A',
 ];
 
+const OTHER_SUBSTANCE_SUGGESTIONS = [
+  'Cocaine / crack', 'MDMA / Ecstasy', 'Opioids (heroin, fentanyl)',
+  'Stimulants (non-prescribed)', 'Prescription opioids (non-prescribed)',
+  'Benzodiazepines (non-prescribed)', 'Hallucinogens (LSD, mushrooms)',
+  'Ketamine', 'Steroids / performance-enhancing',
+];
+
+const CONTRACEPTION_SUGGESTIONS = [
+  'Male condoms', 'Female condoms', 'Oral contraceptives (pill)',
+  'Hormonal IUD', 'Copper IUD (non-hormonal)', 'Implant (Nexplanon)',
+  'Patch', 'Vaginal ring (NuvaRing)', 'Shot (Depo-Provera)',
+  'Emergency contraception (Plan B)', 'Abstinence',
+];
+
+const STI_HISTORY_SUGGESTIONS = [
+  'Chlamydia', 'Gonorrhea', 'HPV', 'Herpes (HSV-1)', 'Herpes (HSV-2)',
+  'Syphilis', 'HIV', 'Hepatitis B', 'Hepatitis C', 'Trichomoniasis',
+];
+
+const SEXUALITY_PRESETS = [
+  'Heterosexual / straight', 'Gay / lesbian', 'Bisexual',
+  'Pansexual', 'Asexual', 'Questioning',
+];
+
 // ─────────────────────────────────────────────
 // SERIALIZER (mirrors schemas.py)
 // ─────────────────────────────────────────────
@@ -114,6 +190,7 @@ const VACCINE_SUGGESTIONS = [
 export function serializeProfileForPrompt(profile: HealthProfile): string {
   const parts: string[] = [];
 
+  // ── Vitals ──
   const v = profile.vitals;
   if (v.age) parts.push(`Age: ${v.age}`);
   if (v.sex) {
@@ -125,6 +202,7 @@ export function serializeProfileForPrompt(profile: HealthProfile): string {
     parts.push(`BMI: ${bmi}`);
   }
 
+  // ── Campus load ──
   const c = profile.campus_load;
   if (c.credit_hours) parts.push(`Credits: ${c.credit_hours}`);
   if (c.stem_credit_hours) parts.push(`STEM credits: ${c.stem_credit_hours}`);
@@ -132,15 +210,24 @@ export function serializeProfileForPrompt(profile: HealthProfile): string {
   if (c.extracurricular_hours_per_week) parts.push(`Extracurricular hrs/wk: ${c.extracurricular_hours_per_week}`);
   if (c.living_situation) parts.push(`Living: ${c.living_situation}`);
 
+  // ── Clinical history ──
   const h = profile.clinical_history;
   const allConditions = [...h.chronic_conditions, ...h.custom_conditions].filter(Boolean);
   if (allConditions.length) parts.push(`Conditions: ${allConditions.join(', ')}`);
   if (h.current_medications.trim()) parts.push(`Meds: ${h.current_medications.trim()}`);
   const allAllergies = [...h.allergies, ...h.custom_allergies].filter(Boolean);
   if (allAllergies.length) parts.push(`Allergies: ${allAllergies.join(', ')}`);
+  // Vaccines — include date if recorded
   const allVaccines = [...h.recent_vaccines, ...h.custom_vaccines].filter(Boolean);
-  if (allVaccines.length) parts.push(`Vaccines: ${allVaccines.join(', ')}`);
+  if (allVaccines.length) {
+    const vaccineParts = allVaccines.map((v) => {
+      const date = h.vaccine_dates[v];
+      return date ? `${v} (${date})` : v;
+    });
+    parts.push(`Vaccines: ${vaccineParts.join(', ')}`);
+  }
 
+  // ── Family history ──
   const famFlags = (
     Object.keys(profile.family_history).filter(
       (k) => k !== 'custom' && profile.family_history[k as keyof FamilyHistory] === true
@@ -148,6 +235,52 @@ export function serializeProfileForPrompt(profile: HealthProfile): string {
   ).map((k) => k.replace(/_/g, ' '));
   const allFam = [...famFlags, ...profile.family_history.custom].filter(Boolean);
   if (allFam.length) parts.push(`Family Hx: ${allFam.join(', ')}`);
+
+  // ── Substance use ──
+  const su = profile.substance_use;
+  const subParts: string[] = [];
+  if (su.alcohol_frequency === 'never') {
+    subParts.push('Alcohol: never');
+  } else if (su.alcohol_frequency) {
+    let alc = `Alcohol: ${su.alcohol_frequency}`;
+    if (su.alcohol_amount) alc += ` (${su.alcohol_amount}/occasion)`;
+    if (su.alcohol_last_use) alc += `, last: ${su.alcohol_last_use}`;
+    subParts.push(alc);
+  }
+  if (su.marijuana_frequency === 'never') {
+    subParts.push('Marijuana: never');
+  } else if (su.marijuana_frequency) {
+    let mj = `Marijuana: ${su.marijuana_frequency}`;
+    if (su.marijuana_last_use) mj += `, last: ${su.marijuana_last_use}`;
+    subParts.push(mj);
+  }
+  if (su.tobacco_frequency === 'never') {
+    subParts.push('Tobacco/vaping: never');
+  } else if (su.tobacco_frequency) {
+    let tb = `Tobacco/vaping: ${su.tobacco_frequency}`;
+    if (su.tobacco_last_use) tb += `, last: ${su.tobacco_last_use}`;
+    subParts.push(tb);
+  }
+  const allOtherSub = [...su.other_substances, ...su.custom_substances].filter(Boolean);
+  if (allOtherSub.length) subParts.push(`Other: ${allOtherSub.join(', ')}`);
+  if (subParts.length) parts.push(`Substance use — ${subParts.join('; ')}`);
+
+  // ── Sexual health ──
+  const sh = profile.sexual_health;
+  const shParts: string[] = [];
+  if (sh.sexually_active === 'yes') shParts.push('Sexually active');
+  else if (sh.sexually_active === 'no') shParts.push('Not sexually active');
+  if (sh.last_sti_test) shParts.push(`Last STI test: ${sh.last_sti_test}`);
+  const allContraception = [...sh.contraception, ...sh.custom_contraception].filter(Boolean);
+  if (allContraception.length) shParts.push(`Contraception: ${allContraception.join(', ')}`);
+  const allStiHx = [...sh.sti_history, ...sh.custom_sti_history].filter(Boolean);
+  if (allStiHx.length) shParts.push(`STI history: ${allStiHx.join(', ')}`);
+  const sexualityDisplay = sh.sexuality
+    .map((s) => (s === 'Other / not listed' && sh.sexuality_custom ? sh.sexuality_custom : s))
+    .filter(Boolean);
+  if (sexualityDisplay.length) shParts.push(`Sexuality: ${sexualityDisplay.join(', ')}`);
+  if (sh.on_prep) shParts.push('On PrEP');
+  if (shParts.length) parts.push(`Sexual health — ${shParts.join('; ')}`);
 
   return parts.join(' | ');
 }
@@ -217,9 +350,6 @@ function Vault({
 
 // ─────────────────────────────────────────────
 // CHIP GROUP
-// Reusable component for preset toggles + custom add-your-own input.
-// Used in Clinical History vault (conditions, allergies, vaccines)
-// and Family History vault.
 // ─────────────────────────────────────────────
 
 function ChipGroup({
@@ -255,7 +385,6 @@ function ChipGroup({
 
   return (
     <div className="flex flex-wrap gap-1.5">
-      {/* Preset suggestion chips */}
       {suggestions.map((item) => (
         <button
           key={item}
@@ -270,7 +399,6 @@ function ChipGroup({
         </button>
       ))}
 
-      {/* User-added custom chips — always shown as selected/filled */}
       {custom.map((item) => (
         <span
           key={item}
@@ -287,7 +415,6 @@ function ChipGroup({
         </span>
       ))}
 
-      {/* Add-your-own input — full width, dashed style to signal it's optional */}
       <div className="flex items-center gap-1 w-full mt-0.5">
         <input
           value={inputVal}
@@ -344,9 +471,9 @@ export default function HealthProfileSidebar({ profile, setProfile, isOpen, onCl
   const setLoad = (key: keyof CampusLoad, value: string) =>
     setProfile((p) => ({ ...p, campus_load: { ...p.campus_load, [key]: value } }));
 
-  // ── Clinical history: preset chip toggle ──
+  // ── Clinical history: preset chip toggle (conditions + allergies) ──
   const toggleClinicalChip = (
-    field: 'chronic_conditions' | 'allergies' | 'recent_vaccines',
+    field: 'chronic_conditions' | 'allergies',
     item: string
   ) =>
     setProfile((p) => {
@@ -360,9 +487,9 @@ export default function HealthProfileSidebar({ profile, setProfile, isOpen, onCl
       };
     });
 
-  // ── Clinical history: custom chip add/remove ──
+  // ── Clinical history: custom chip add/remove (conditions + allergies) ──
   const addCustomClinical = (
-    field: 'custom_conditions' | 'custom_allergies' | 'custom_vaccines',
+    field: 'custom_conditions' | 'custom_allergies',
     item: string
   ) =>
     setProfile((p) => ({
@@ -374,7 +501,7 @@ export default function HealthProfileSidebar({ profile, setProfile, isOpen, onCl
     }));
 
   const removeCustomClinical = (
-    field: 'custom_conditions' | 'custom_allergies' | 'custom_vaccines',
+    field: 'custom_conditions' | 'custom_allergies',
     item: string
   ) =>
     setProfile((p) => ({
@@ -385,14 +512,62 @@ export default function HealthProfileSidebar({ profile, setProfile, isOpen, onCl
       },
     }));
 
-  // ── Family history: preset toggle ──
+  // ── Vaccine-specific handlers (also manage vaccine_dates) ──
+  const toggleVaccineChip = (item: string) =>
+    setProfile((p) => {
+      const arr = p.clinical_history.recent_vaccines;
+      const isRemoving = arr.includes(item);
+      const newDates = { ...p.clinical_history.vaccine_dates };
+      if (isRemoving) delete newDates[item];
+      return {
+        ...p,
+        clinical_history: {
+          ...p.clinical_history,
+          recent_vaccines: isRemoving ? arr.filter((x) => x !== item) : [...arr, item],
+          vaccine_dates: newDates,
+        },
+      };
+    });
+
+  const addCustomVaccine = (item: string) =>
+    setProfile((p) => ({
+      ...p,
+      clinical_history: {
+        ...p.clinical_history,
+        custom_vaccines: [...p.clinical_history.custom_vaccines, item],
+      },
+    }));
+
+  const removeCustomVaccine = (item: string) =>
+    setProfile((p) => {
+      const newDates = { ...p.clinical_history.vaccine_dates };
+      delete newDates[item];
+      return {
+        ...p,
+        clinical_history: {
+          ...p.clinical_history,
+          custom_vaccines: p.clinical_history.custom_vaccines.filter((x) => x !== item),
+          vaccine_dates: newDates,
+        },
+      };
+    });
+
+  const setVaccineDate = (vaccine: string, date: string) =>
+    setProfile((p) => ({
+      ...p,
+      clinical_history: {
+        ...p.clinical_history,
+        vaccine_dates: { ...p.clinical_history.vaccine_dates, [vaccine]: date },
+      },
+    }));
+
+  // ── Family history ──
   const toggleFam = (key: keyof Omit<FamilyHistory, 'custom'>) =>
     setProfile((p) => ({
       ...p,
       family_history: { ...p.family_history, [key]: !p.family_history[key] },
     }));
 
-  // ── Family history: custom add/remove ──
   const addCustomFam = (item: string) =>
     setProfile((p) => ({
       ...p,
@@ -405,6 +580,83 @@ export default function HealthProfileSidebar({ profile, setProfile, isOpen, onCl
       family_history: {
         ...p.family_history,
         custom: p.family_history.custom.filter((x) => x !== item),
+      },
+    }));
+
+  // ── Substance use ──
+  const setSubstance = (key: keyof SubstanceUse, value: string | string[]) =>
+    setProfile((p) => ({ ...p, substance_use: { ...p.substance_use, [key]: value } }));
+
+  const toggleSubstanceChip = (item: string) =>
+    setProfile((p) => {
+      const arr = p.substance_use.other_substances;
+      return {
+        ...p,
+        substance_use: {
+          ...p.substance_use,
+          other_substances: arr.includes(item) ? arr.filter((x) => x !== item) : [...arr, item],
+        },
+      };
+    });
+
+  const addCustomSubstance = (item: string) =>
+    setProfile((p) => ({
+      ...p,
+      substance_use: {
+        ...p.substance_use,
+        custom_substances: [...p.substance_use.custom_substances, item],
+      },
+    }));
+
+  const removeCustomSubstance = (item: string) =>
+    setProfile((p) => ({
+      ...p,
+      substance_use: {
+        ...p.substance_use,
+        custom_substances: p.substance_use.custom_substances.filter((x) => x !== item),
+      },
+    }));
+
+  // ── Sexual health ──
+  const setSexualHealth = (key: keyof SexualHealth, value: string | string[] | boolean | null) =>
+    setProfile((p) => ({ ...p, sexual_health: { ...p.sexual_health, [key]: value } }));
+
+  const toggleSexualHealthChip = (
+    field: 'contraception' | 'sti_history' | 'sexuality',
+    item: string
+  ) =>
+    setProfile((p) => {
+      const arr = p.sexual_health[field] as string[];
+      return {
+        ...p,
+        sexual_health: {
+          ...p.sexual_health,
+          [field]: arr.includes(item) ? arr.filter((x) => x !== item) : [...arr, item],
+        },
+      };
+    });
+
+  const addCustomSexualHealth = (
+    field: 'custom_contraception' | 'custom_sti_history',
+    item: string
+  ) =>
+    setProfile((p) => ({
+      ...p,
+      sexual_health: {
+        ...p.sexual_health,
+        [field]: [...(p.sexual_health[field] as string[]), item],
+      },
+    }));
+
+  const removeCustomSexualHealth = (
+    field: 'custom_contraception' | 'custom_sti_history',
+    item: string
+  ) =>
+    setProfile((p) => ({
+      ...p,
+      sexual_health: {
+        ...p.sexual_health,
+        [field]: (p.sexual_health[field] as string[]).filter((x) => x !== item),
       },
     }));
 
@@ -442,6 +694,34 @@ export default function HealthProfileSidebar({ profile, setProfile, isOpen, onCl
   const famTotal = famPresetCount + profile.family_history.custom.length;
   const famBadge = famTotal > 0 ? `${famTotal} selected` : 'not filled';
 
+  const suFrequenciesSet = [
+    profile.substance_use.alcohol_frequency,
+    profile.substance_use.marijuana_frequency,
+    profile.substance_use.tobacco_frequency,
+  ].filter(Boolean).length;
+  const suOtherCount =
+    profile.substance_use.other_substances.length +
+    profile.substance_use.custom_substances.length;
+  const substanceBadge =
+    suFrequenciesSet + suOtherCount > 0
+      ? `${suFrequenciesSet + suOtherCount} item(s)`
+      : 'not filled';
+
+  const shFilledCount = [
+    profile.sexual_health.sexually_active,
+    profile.sexual_health.last_sti_test,
+    ...profile.sexual_health.contraception,
+    ...profile.sexual_health.sti_history,
+    ...profile.sexual_health.sexuality,
+  ].filter(Boolean).length;
+  const sexualHealthBadge = shFilledCount > 0 ? `${shFilledCount} item(s)` : 'not filled';
+
+  // ── All selected vaccines (preset + custom) ──
+  const allSelectedVaccines = [
+    ...profile.clinical_history.recent_vaccines,
+    ...profile.clinical_history.custom_vaccines,
+  ];
+
   const FAM_PRESETS: { key: keyof Omit<FamilyHistory, 'custom'>; label: string }[] = [
     { key: 'heart_disease', label: 'Heart disease' },
     { key: 'diabetes', label: 'Diabetes' },
@@ -451,6 +731,15 @@ export default function HealthProfileSidebar({ profile, setProfile, isOpen, onCl
     { key: 'mental_illness', label: 'Mental illness' },
     { key: 'autoimmune', label: 'Autoimmune' },
     { key: 'asthma_or_allergies', label: 'Asthma / allergies' },
+  ];
+
+  const FREQ_OPTIONS: { value: SubstanceFrequency; label: string }[] = [
+    { value: '', label: 'Select frequency' },
+    { value: 'never', label: 'Never' },
+    { value: 'rarely', label: 'Rarely (few times / year)' },
+    { value: 'monthly', label: 'Monthly' },
+    { value: 'weekly', label: 'Weekly' },
+    { value: 'daily', label: 'Daily' },
   ];
 
   return (
@@ -485,7 +774,6 @@ export default function HealthProfileSidebar({ profile, setProfile, isOpen, onCl
                 />
               </div>
               <div>
-                {/* Changed from "Biological sex" → "Sex" */}
                 <FieldLabel>Sex</FieldLabel>
                 <select
                   value={profile.vitals.sex}
@@ -499,7 +787,6 @@ export default function HealthProfileSidebar({ profile, setProfile, isOpen, onCl
                 </select>
               </div>
 
-              {/* Free-text field appears only when "Other" is chosen */}
               {profile.vitals.sex === 'other' && (
                 <div className="col-span-2">
                   <FieldLabel>Please specify</FieldLabel>
@@ -617,7 +904,7 @@ export default function HealthProfileSidebar({ profile, setProfile, isOpen, onCl
               />
             </div>
 
-            {/* Medications — free-text with dosage prompt in label */}
+            {/* Medications */}
             <div className="pt-2 border-t border-gray-100">
               <FieldLabel>Current medications (include dosage)</FieldLabel>
               <textarea
@@ -650,17 +937,36 @@ export default function HealthProfileSidebar({ profile, setProfile, isOpen, onCl
 
             {/* Vaccines */}
             <div className="pt-2 border-t border-gray-100">
-              <FieldLabel>Recent vaccines</FieldLabel>
+              <FieldLabel>Vaccines received</FieldLabel>
               <p className="text-xs text-gray-400 mb-2">Tap all that apply, or add your own</p>
               <ChipGroup
                 suggestions={VACCINE_SUGGESTIONS}
                 selected={profile.clinical_history.recent_vaccines}
                 custom={profile.clinical_history.custom_vaccines}
-                onToggle={(item) => toggleClinicalChip('recent_vaccines', item)}
-                onAddCustom={(item) => addCustomClinical('custom_vaccines', item)}
-                onRemoveCustom={(item) => removeCustomClinical('custom_vaccines', item)}
+                onToggle={toggleVaccineChip}
+                onAddCustom={addCustomVaccine}
+                onRemoveCustom={removeCustomVaccine}
                 placeholder="Add vaccine..."
               />
+
+              {/* Date inputs for selected vaccines */}
+              {allSelectedVaccines.length > 0 && (
+                <div className="mt-3 space-y-2">
+                  <p className="text-xs text-gray-400">Date received (optional)</p>
+                  {allSelectedVaccines.map((v) => (
+                    <div key={v} className="flex items-center gap-2">
+                      <span className="text-xs text-gray-600 flex-1 min-w-0 truncate">{v}</span>
+                      <input
+                        type="text"
+                        placeholder="e.g. Oct 2024"
+                        value={profile.clinical_history.vaccine_dates[v] || ''}
+                        onChange={(e) => setVaccineDate(v, e.target.value)}
+                        className="w-28 shrink-0 text-xs border border-gray-200 rounded-lg px-2 py-1.5 bg-white focus:outline-none focus:border-[#5D8AA8]"
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </Vault>
 
@@ -685,7 +991,6 @@ export default function HealthProfileSidebar({ profile, setProfile, isOpen, onCl
                 </button>
               ))}
 
-              {/* User-added custom family history entries */}
               {profile.family_history.custom.map((item) => (
                 <span
                   key={item}
@@ -702,7 +1007,6 @@ export default function HealthProfileSidebar({ profile, setProfile, isOpen, onCl
                 </span>
               ))}
 
-              {/* None known clears all selections */}
               <button
                 onClick={() =>
                   setProfile((p) => ({
@@ -716,8 +1020,253 @@ export default function HealthProfileSidebar({ profile, setProfile, isOpen, onCl
               </button>
             </div>
 
-            {/* Add custom family history — isolated component to avoid sidebar re-renders on keystroke */}
             <FamilyCustomInput onAdd={addCustomFam} existing={profile.family_history.custom} />
+          </Vault>
+
+          {/* ── Vault 5: Substance Use ── */}
+          <Vault icon="⚗" iconBg="#F3EEF8" iconColor="#5B2D8E"
+            title="Substance use" badge={substanceBadge}>
+            <p className="text-xs text-gray-400 mb-1">
+              Answered confidentially — helps contextualize your health concerns
+            </p>
+
+            {/* Alcohol */}
+            <div>
+              <FieldLabel>Alcohol</FieldLabel>
+              <select
+                value={profile.substance_use.alcohol_frequency}
+                onChange={(e) => setSubstance('alcohol_frequency', e.target.value as SubstanceFrequency)}
+                className={inputClass}
+              >
+                {FREQ_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>{o.label}</option>
+                ))}
+              </select>
+              {profile.substance_use.alcohol_frequency &&
+               profile.substance_use.alcohol_frequency !== 'never' && (
+                <div className="grid grid-cols-2 gap-2 mt-2">
+                  <div>
+                    <FieldLabel>Amount per occasion</FieldLabel>
+                    <input
+                      type="text"
+                      placeholder="e.g. 3–4 drinks"
+                      value={profile.substance_use.alcohol_amount}
+                      onChange={(e) => setSubstance('alcohol_amount', e.target.value)}
+                      className={inputClass}
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel>Last used</FieldLabel>
+                    <input
+                      type="text"
+                      placeholder="e.g. last weekend"
+                      value={profile.substance_use.alcohol_last_use}
+                      onChange={(e) => setSubstance('alcohol_last_use', e.target.value)}
+                      className={inputClass}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Marijuana */}
+            <div className="pt-2 border-t border-gray-100">
+              <FieldLabel>Marijuana / cannabis</FieldLabel>
+              <select
+                value={profile.substance_use.marijuana_frequency}
+                onChange={(e) => setSubstance('marijuana_frequency', e.target.value as SubstanceFrequency)}
+                className={inputClass}
+              >
+                {FREQ_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>{o.label}</option>
+                ))}
+              </select>
+              {profile.substance_use.marijuana_frequency &&
+               profile.substance_use.marijuana_frequency !== 'never' && (
+                <div className="mt-2">
+                  <FieldLabel>Last used</FieldLabel>
+                  <input
+                    type="text"
+                    placeholder="e.g. 2 weeks ago"
+                    value={profile.substance_use.marijuana_last_use}
+                    onChange={(e) => setSubstance('marijuana_last_use', e.target.value)}
+                    className={inputClass}
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Tobacco / Vaping */}
+            <div className="pt-2 border-t border-gray-100">
+              <FieldLabel>Tobacco / vaping / nicotine</FieldLabel>
+              <select
+                value={profile.substance_use.tobacco_frequency}
+                onChange={(e) => setSubstance('tobacco_frequency', e.target.value as SubstanceFrequency)}
+                className={inputClass}
+              >
+                {FREQ_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>{o.label}</option>
+                ))}
+              </select>
+              {profile.substance_use.tobacco_frequency &&
+               profile.substance_use.tobacco_frequency !== 'never' && (
+                <div className="mt-2">
+                  <FieldLabel>Last used</FieldLabel>
+                  <input
+                    type="text"
+                    placeholder="e.g. this morning"
+                    value={profile.substance_use.tobacco_last_use}
+                    onChange={(e) => setSubstance('tobacco_last_use', e.target.value)}
+                    className={inputClass}
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Other substances */}
+            <div className="pt-2 border-t border-gray-100">
+              <FieldLabel>Other substances (tap all that apply)</FieldLabel>
+              <ChipGroup
+                suggestions={OTHER_SUBSTANCE_SUGGESTIONS}
+                selected={profile.substance_use.other_substances}
+                custom={profile.substance_use.custom_substances}
+                onToggle={toggleSubstanceChip}
+                onAddCustom={addCustomSubstance}
+                onRemoveCustom={removeCustomSubstance}
+                placeholder="Add other substance..."
+              />
+            </div>
+          </Vault>
+
+          {/* ── Vault 6: Sexual Health ── */}
+          <Vault icon="❤" iconBg="#FEE8EC" iconColor="#C72D4A"
+            title="Sexual health" badge={sexualHealthBadge}>
+            <p className="text-xs text-gray-400 mb-1">
+              Answered confidentially — helps advise on relevant concerns
+            </p>
+
+            {/* Sexually active */}
+            <div>
+              <FieldLabel>Sexually active?</FieldLabel>
+              <select
+                value={profile.sexual_health.sexually_active}
+                onChange={(e) => setSexualHealth('sexually_active', e.target.value as SexualHealth['sexually_active'])}
+                className={inputClass}
+              >
+                <option value="">Select</option>
+                <option value="yes">Yes</option>
+                <option value="no">No</option>
+                <option value="prefer_not_to_say">Prefer not to say</option>
+              </select>
+            </div>
+
+            {/* Last STI test — show unless explicitly "no" */}
+            {profile.sexual_health.sexually_active !== 'no' && (
+              <div className="pt-2 border-t border-gray-100">
+                <FieldLabel>Last STI / STD test</FieldLabel>
+                <input
+                  type="text"
+                  placeholder="e.g. Jan 2024, never, unsure"
+                  value={profile.sexual_health.last_sti_test}
+                  onChange={(e) => setSexualHealth('last_sti_test', e.target.value)}
+                  className={inputClass}
+                />
+              </div>
+            )}
+
+            {/* Contraception + STI history + PrEP — only if sexually active */}
+            {profile.sexual_health.sexually_active === 'yes' && (
+              <>
+                <div className="pt-2 border-t border-gray-100">
+                  <FieldLabel>Contraception / protection used</FieldLabel>
+                  <p className="text-xs text-gray-400 mb-2">Tap all that apply</p>
+                  <ChipGroup
+                    suggestions={CONTRACEPTION_SUGGESTIONS}
+                    selected={profile.sexual_health.contraception}
+                    custom={profile.sexual_health.custom_contraception}
+                    onToggle={(item) => toggleSexualHealthChip('contraception', item)}
+                    onAddCustom={(item) => addCustomSexualHealth('custom_contraception', item)}
+                    onRemoveCustom={(item) => removeCustomSexualHealth('custom_contraception', item)}
+                    placeholder="Add method..."
+                  />
+                </div>
+
+                <div className="pt-2 border-t border-gray-100">
+                  <FieldLabel>STI / STD history (tap all that apply)</FieldLabel>
+                  <ChipGroup
+                    suggestions={STI_HISTORY_SUGGESTIONS}
+                    selected={profile.sexual_health.sti_history}
+                    custom={profile.sexual_health.custom_sti_history}
+                    onToggle={(item) => toggleSexualHealthChip('sti_history', item)}
+                    onAddCustom={(item) => addCustomSexualHealth('custom_sti_history', item)}
+                    onRemoveCustom={(item) => removeCustomSexualHealth('custom_sti_history', item)}
+                    placeholder="Add other..."
+                  />
+                </div>
+
+                <div className="pt-2 border-t border-gray-100">
+                  <FieldLabel>Currently on PrEP (HIV prevention)?</FieldLabel>
+                  <div className="flex gap-2 mt-1">
+                    {[{ val: true, label: 'Yes' }, { val: false, label: 'No' }].map(({ val, label }) => (
+                      <button
+                        key={label}
+                        onClick={() => setSexualHealth('on_prep', profile.sexual_health.on_prep === val ? null : val)}
+                        className={`text-xs px-4 py-1.5 rounded-full border transition-colors ${
+                          profile.sexual_health.on_prep === val
+                            ? 'bg-[#5D8AA8] border-[#5D8AA8] text-white'
+                            : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {/* Sexuality — always shown */}
+            <div className="pt-2 border-t border-gray-100">
+              <FieldLabel>Sexuality (optional)</FieldLabel>
+              <p className="text-xs text-gray-400 mb-2">Select all that apply</p>
+              <div className="flex flex-wrap gap-1.5">
+                {SEXUALITY_PRESETS.map((option) => (
+                  <button
+                    key={option}
+                    onClick={() => toggleSexualHealthChip('sexuality', option)}
+                    className={`text-xs px-3 py-1.5 rounded-full border transition-colors ${
+                      profile.sexual_health.sexuality.includes(option)
+                        ? 'bg-[#5D8AA8] border-[#5D8AA8] text-white'
+                        : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'
+                    }`}
+                  >
+                    {option}
+                  </button>
+                ))}
+                <button
+                  onClick={() => toggleSexualHealthChip('sexuality', 'Other / not listed')}
+                  className={`text-xs px-3 py-1.5 rounded-full border transition-colors ${
+                    profile.sexual_health.sexuality.includes('Other / not listed')
+                      ? 'bg-[#5D8AA8] border-[#5D8AA8] text-white'
+                      : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'
+                  }`}
+                >
+                  Other / not listed
+                </button>
+              </div>
+              {profile.sexual_health.sexuality.includes('Other / not listed') && (
+                <div className="mt-2">
+                  <input
+                    type="text"
+                    placeholder="Please specify..."
+                    value={profile.sexual_health.sexuality_custom}
+                    onChange={(e) => setSexualHealth('sexuality_custom', e.target.value)}
+                    className={inputClass}
+                    autoFocus
+                  />
+                </div>
+              )}
+            </div>
           </Vault>
         </div>
 
@@ -740,8 +1289,7 @@ export default function HealthProfileSidebar({ profile, setProfile, isOpen, onCl
 
 // ─────────────────────────────────────────────
 // FAMILY CUSTOM INPUT
-// Kept as a separate component so its own keystroke state doesn't
-// trigger a full sidebar re-render on every character typed.
+// Isolated so its keystroke state doesn't re-render the full sidebar.
 // ─────────────────────────────────────────────
 
 function FamilyCustomInput({

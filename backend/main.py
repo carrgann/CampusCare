@@ -5,16 +5,15 @@ CampusCare FastAPI backend — fully wired pipeline:
   1. De-identification (PHI scrubbing)
   2. RAG retrieval from ChromaDB
   3. Groq API text response generation (llama-3.3-70b-versatile)
-  4. LLaVA image triage via Ollama (when image is uploaded)
+  4. Groq vision image triage (meta-llama/llama-4-scout-17b-16e-instruct)
   5. Doctor visit question scripting
 
 Run:
     uvicorn main:app --reload
 
 Requirements:
-    pip install fastapi uvicorn python-multipart groq python-dotenv ollama chromadb sentence-transformers pypdf langchain langchain-community pillow spacy
+    pip install fastapi uvicorn python-multipart groq python-dotenv chromadb sentence-transformers pypdf langchain langchain-community pillow spacy
     python -m spacy download en_core_web_sm
-    ollama pull llava
     Copy .env.example to .env and set GROQ_API_KEY
 """
 
@@ -25,7 +24,6 @@ import base64
 import logging
 from io import BytesIO
 
-import ollama
 import spacy
 import asyncio
 from groq import Groq
@@ -78,7 +76,7 @@ except Exception as e:
     logger.warning(f"ChromaDB not ready (run ingest.py first): {e}")
 
 TEXT_MODEL = "llama-3.3-70b-versatile"
-VISION_MODEL = "llava"
+VISION_MODEL = "meta-llama/llama-4-scout-17b-16e-instruct"
 
 groq_client = Groq(api_key=os.environ.get("GROQ_API_KEY"))
 
@@ -385,12 +383,19 @@ async def triage_image(
     vision_prompt = build_llava_prompt(safe_description, session_context)
 
     try:
-        response = ollama.chat(
+        response = groq_client.chat.completions.create(
             model=VISION_MODEL,
-            messages=[{"role": "user", "content": vision_prompt, "images": [image_b64]}],
-            options={"temperature": 0.1},
+            messages=[{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": vision_prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"}},
+                ],
+            }],
+            temperature=0.1,
+            max_tokens=500,
         )
-        raw = response["message"]["content"].strip()
+        raw = response.choices[0].message.content.strip()
         raw = re.sub(r"```(?:json)?", "", raw).strip().rstrip("`").strip()
         json_match = re.search(r'\{.*\}', raw, re.DOTALL)
         if json_match:
@@ -398,7 +403,7 @@ async def triage_image(
         vision_result = json.loads(raw)
 
     except json.JSONDecodeError:
-        logger.warning("LLaVA did not return valid JSON — escalating to Urgent Care")
+        logger.warning("Vision model did not return valid JSON — escalating to Urgent Care")
         return TriageResponse(
             status="URGENT",
             triage_level=3,
@@ -410,7 +415,7 @@ async def triage_image(
             ),
         )
     except Exception as e:
-        logger.error(f"LLaVA inference failed: {e}")
+        logger.error(f"Vision inference failed: {e}")
         raise HTTPException(status_code=503, detail="Vision model unavailable.")
 
     llava_triage = vision_result.get("triage_level", "URGENT_CARE")
@@ -418,7 +423,7 @@ async def triage_image(
     description = vision_result.get("visual_description", "")
     reasoning = vision_result.get("reasoning", "")
 
-    if confidence in ("LOW", "MEDIUM") and llava_triage == "SELF_CARE":
+    if confidence == "LOW" and llava_triage == "SELF_CARE":
         llava_triage = "URGENT_CARE"
         reasoning += " (escalated due to low visual confidence)"
 

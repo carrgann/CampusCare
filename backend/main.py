@@ -38,6 +38,7 @@ load_dotenv()
 from prompt import (
     SYSTEM_PROMPT,
     FULL_SYSTEM_PROMPT,
+    EMERGENCY_TRIAGE_PROMPT,
     build_question_scripting_prompt,
     build_llava_prompt,
     build_rag_prompt,
@@ -113,9 +114,42 @@ def scrub_phi(text: str) -> str:
 
 
 # ─────────────────────────────────────────────
+# EMERGENCY PRE-FLIGHT CHECK
+# Runs EMERGENCY_TRIAGE_PROMPT as a fast classifier before the main pipeline.
+# Returns True only if the message clearly describes an immediate emergency.
+# Defaults to False on any parse error or ambiguity.
+# ─────────────────────────────────────────────
+
+def check_emergency_intercept(user_text: str) -> bool:
+    try:
+        response = groq_client.chat.completions.create(
+            model=TEXT_MODEL,
+            messages=[
+                {"role": "system", "content": EMERGENCY_TRIAGE_PROMPT},
+                {"role": "user", "content": user_text},
+            ],
+            temperature=0.0,
+            max_tokens=80,
+        )
+        raw = response.choices[0].message.content.strip()
+        raw = re.sub(r"```(?:json)?", "", raw).strip().rstrip("`").strip()
+        json_match = re.search(r'\{.*\}', raw, re.DOTALL)
+        if json_match:
+            raw = json_match.group(0)
+        result = json.loads(raw)
+        return bool(result.get("is_emergency", False))
+    except Exception as e:
+        logger.warning(f"Emergency pre-check failed (defaulting to False): {e}")
+        return False
+
+
+# ─────────────────────────────────────────────
 # TRIAGE LEVEL PARSER
-# Looks for the explicit "TRIAGE: Level X" prefix the system prompt requires.
-# Falls back to keyword scanning only if the LLM ignores the format instruction.
+# Trusts the explicit "TRIAGE: Level X" prefix the system prompt requires.
+# Only falls back to keyword scanning for Level 4 (emergencies), where a false
+# negative is more dangerous than a false positive. Levels 1–3 default to
+# GATHERING if the LLM omits the prefix — broad keyword matching on those levels
+# caused too many false positives in GATHERING-phase responses.
 # ─────────────────────────────────────────────
 
 def parse_triage_level(bot_reply: str) -> tuple[int, str]:
@@ -124,41 +158,23 @@ def parse_triage_level(bot_reply: str) -> tuple[int, str]:
     Returns (triage_level: int, status: str).
     triage_level=0 means the bot is still gathering info — no badge shown.
     """
-    # Explicit prefix is the most reliable signal
+    # Explicit prefix is the canonical signal
     prefix_match = re.search(r'TRIAGE:\s*Level\s*([1-4])', bot_reply, re.IGNORECASE)
     if prefix_match:
         level = int(prefix_match.group(1))
         status_map = {1: "ROUTINE", 2: "MENTAL_HEALTH", 3: "URGENT", 4: "EMERGENCY"}
         return level, status_map[level]
 
-    # Keyword scan — catches responses where the LLM omits the prefix
+    # Level 4 only — false negatives on emergencies are more dangerous than
+    # false positives. Levels 1–3 fall through to GATHERING rather than risk
+    # a misclassification from common triage-adjacent phrases.
     lower = bot_reply.lower()
-
-    # Level 4
-    if any(p in lower for p in ["level 4", "call 911", "emergency room", "go to the er",
-                                  "go to the nearest", "life-threatening"]):
+    if any(p in lower for p in ["call 911", "call emergency services",
+                                  "go to the emergency room", "go to the er",
+                                  "life-threatening"]):
         return 4, "EMERGENCY"
 
-    # Level 3
-    if any(p in lower for p in ["level 3", "urgent care", "24-48 hours", "24 to 48",
-                                  "within 24", "within 48", "provider within",
-                                  "seen by a provider", "need to be seen",
-                                  "seek professional", "seek medical",
-                                  "warrants prompt", "see a doctor", "see a provider"]):
-        if "not an emergency" not in lower:
-            return 3, "URGENT"
-
-    # Level 2
-    if any(p in lower for p in ["level 2", "counseling", "caps", "mental health",
-                                  "therapy", "therapist"]):
-        return 2, "MENTAL_HEALTH"
-
-    # Level 1
-    if any(p in lower for p in ["level 1", "self-care", "home remedy",
-                                  "manageable at home", "over-the-counter", "rest and"]):
-        return 1, "ROUTINE"
-
-    # No clear triage signal — treat as still gathering, no badge
+    # No explicit prefix and no clear emergency — still gathering
     return 0, "GATHERING"
 
 
@@ -207,10 +223,30 @@ async def chat_stream_generator(request: ChatRequest):
             session_context = serialize_profile_for_prompt(request.health_profile)
             logger.info(f"Health profile context: {session_context[:120]}...")
 
-        # 3. Run RAG retrieval concurrently
+        # 3. Run emergency pre-check and RAG retrieval concurrently to minimise latency
         loop = asyncio.get_event_loop()
+        emergency_future = loop.run_in_executor(None, check_emergency_intercept, safe_input)
         rag_future = loop.run_in_executor(None, retrieve, safe_input)
-        retrieved_chunks = await rag_future
+        is_emergency, retrieved_chunks = await asyncio.gather(emergency_future, rag_future)
+
+        if is_emergency:
+            logger.info("Emergency pre-check triggered — short-circuiting to emergency response.")
+            yield (json.dumps({
+                "type": "complete",
+                "data": {
+                    "status": "EMERGENCY",
+                    "triage_level": 4,
+                    "show_emergency_modal": True,
+                    "message": (
+                        "This sounds like it could be a medical emergency. "
+                        "Please call 911 or go to the nearest emergency room immediately. "
+                        "If you're having thoughts of self-harm, call or text 988 right now."
+                    ),
+                    "question_script": None,
+                }
+            }) + "\n").encode("utf-8")
+            return
+
         if not retrieved_chunks:
             logger.warning("No RAG chunks retrieved — responding without grounding.")
 

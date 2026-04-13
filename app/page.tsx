@@ -37,6 +37,8 @@ type ChatResponse = {
 // CONSTANTS
 // ─────────────────────────────────────────────
 
+const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000';
+
 const TRIAGE_COLORS: Record<TriageLevel, string> = {
   0: '',
   1: 'bg-green-100 border-green-400 text-green-900',
@@ -139,7 +141,7 @@ export default function Home() {
     setIsLoading(true);
 
     try {
-      const res = await fetch('http://localhost:8000/api/chat', {
+      const res = await fetch(`${API_BASE}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -329,7 +331,7 @@ export default function Home() {
       // merging preset + custom arrays from the updated ClinicalHistory/FamilyHistory types
       formData.append('session_context', serializeProfileForPrompt(profile));
 
-      const res = await fetch('http://localhost:8000/api/triage-image', {
+      const res = await fetch(`${API_BASE}/api/triage-image`, {
         method: 'POST',
         body: formData,
       });
